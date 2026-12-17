@@ -1,6 +1,10 @@
 import { STORAGE_KEYS } from '../utils/constants';
 
-const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, '');
+const DEFAULT_PRODUCTION_API_BASE = 'https://chitti-desktop-companion.onrender.com';
+const RAW_API_BASE =
+  import.meta.env.VITE_API_BASE_URL ||
+  (import.meta.env.PROD ? DEFAULT_PRODUCTION_API_BASE : '');
+const API_BASE = RAW_API_BASE.replace(/\/+$/, '');
 
 export class ApiError extends Error {
   constructor(status, code, message) {
