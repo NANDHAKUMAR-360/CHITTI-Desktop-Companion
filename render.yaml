@@ -1,0 +1,40 @@
+services:
+  - type: web
+    name: chitti-ai-backend
+    runtime: node
+    rootDir: server
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: STORAGE_BACKEND
+        value: supabase
+      - key: DEFAULT_TIMEZONE
+        value: Asia/Kolkata
+      - key: DEFAULT_DEVICE_ID
+        value: CHITTI_001
+      - key: POLLING_INTERVAL_MS
+        value: "350"
+      - key: DEVICE_OFFLINE_THRESHOLD_MS
+        value: "10000"
+      - key: CORS_ORIGIN
+        sync: false
+      - key: DEVICE_TOKEN
+        sync: false
+      - key: DASHBOARD_PASSCODE
+        sync: false
+      - key: DASHBOARD_SESSION_SECRET
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-2.5-flash
+      - key: GEMINI_TIMEOUT_MS
+        value: "15000"

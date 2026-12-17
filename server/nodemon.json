@@ -1,0 +1,5 @@
+{
+  "watch": ["src"],
+  "ignore": ["data/*", "tests/*", "*.test.js"],
+  "ext": "js,mjs,cjs"
+}

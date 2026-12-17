@@ -1,0 +1,66 @@
+import { STORAGE_KEYS } from '../utils/constants';
+
+const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, '');
+
+export class ApiError extends Error {
+  constructor(status, code, message) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.code = code;
+  }
+}
+
+export function getStoredSessionToken() {
+  try {
+    return sessionStorage.getItem(STORAGE_KEYS.SESSION_TOKEN) || '';
+  } catch {
+    return '';
+  }
+}
+
+export function setStoredSessionToken(token) {
+  try {
+    if (token) sessionStorage.setItem(STORAGE_KEYS.SESSION_TOKEN, token);
+    else sessionStorage.removeItem(STORAGE_KEYS.SESSION_TOKEN);
+  } catch {
+    // Ignore storage unavailability
+  }
+}
+
+export async function apiRequest(path, { method = 'GET', body, timeoutMs = 6000 } = {}) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  const token = getStoredSessionToken();
+  const headers = {};
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  if (token) headers.Authorization = `Bearer ${token}`;
+
+  try {
+    const response = await fetch(`${API_BASE}${path}`, {
+      method,
+      headers,
+      credentials: 'include',
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+      signal: controller.signal
+    });
+
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || data.ok === false) {
+      const code = data?.error?.code || `HTTP_${response.status}`;
+      const message = data?.error?.message || response.statusText || 'Request failed';
+      throw new ApiError(response.status, code, message);
+    }
+
+    return data;
+  } catch (err) {
+    if (err instanceof ApiError) throw err;
+    if (err.name === 'AbortError') {
+      throw new ApiError(0, 'TIMEOUT', 'Backend request timed out');
+    }
+    throw new ApiError(0, 'NETWORK_ERROR', 'Unable to reach CHITTI backend server');
+  } finally {
+    clearTimeout(timer);
+  }
+}

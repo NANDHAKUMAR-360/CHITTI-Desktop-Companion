@@ -1,0 +1,149 @@
+/* Cinematic Presentation Animations & 16:9 Stage Utilities */
+
+@keyframes pres-slide-enter {
+  from {
+    opacity: 0;
+    transform: translateY(16px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes pres-item-stagger {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes pres-letter-reveal {
+  from {
+    opacity: 0;
+    transform: translateY(16px) scale(0.88);
+    filter: blur(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    filter: blur(0);
+  }
+}
+
+@keyframes pres-float-slow {
+  0%, 100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-7px);
+  }
+}
+
+@keyframes pres-heartbeat {
+  0%, 100% {
+    transform: scale(1);
+  }
+  18% {
+    transform: scale(1.15);
+  }
+  34% {
+    transform: scale(0.97);
+  }
+  50% {
+    transform: scale(1.11);
+  }
+}
+
+@keyframes pres-signal-flow {
+  to {
+    stroke-dashoffset: -36;
+  }
+}
+
+@keyframes pres-ambient-drift {
+  0%, 100% {
+    transform: translate(0px, 0px) scale(1);
+    opacity: 0.35;
+  }
+  50% {
+    transform: translate(14px, -12px) scale(1.07);
+    opacity: 0.65;
+  }
+}
+
+@keyframes pres-twinkle {
+  0%, 100% {
+    opacity: 0.15;
+    transform: scale(0.85);
+  }
+  50% {
+    opacity: 0.65;
+    transform: scale(1.25);
+  }
+}
+
+.pres-slide-enter {
+  animation: pres-slide-enter 0.45s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.pres-stagger {
+  opacity: 0;
+  animation: pres-item-stagger 0.46s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.pres-letter {
+  opacity: 0;
+  animation: pres-letter-reveal 0.52s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.pres-float {
+  animation: pres-float-slow 4.2s ease-in-out infinite;
+}
+
+.pres-heartbeat {
+  animation: pres-heartbeat 1.8s ease-in-out infinite;
+}
+
+.pres-signal-flow {
+  stroke-dasharray: 8 6;
+  animation: pres-signal-flow 1.2s linear infinite;
+}
+
+.pres-ambient {
+  animation: pres-ambient-drift 7.5s ease-in-out infinite;
+}
+
+.pres-star {
+  animation: pres-twinkle 4.5s ease-in-out infinite;
+}
+
+.pres-stage-canvas {
+  width: 100%;
+}
+
+@media (min-width: 1024px) {
+  .pres-stage-canvas {
+    width: min(94vw, calc((100dvh - 6.5rem) * 16 / 9));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pres-slide-enter,
+  .pres-stagger,
+  .pres-letter,
+  .pres-float,
+  .pres-heartbeat,
+  .pres-signal-flow,
+  .pres-ambient,
+  .pres-star {
+    animation: none !important;
+    opacity: 1 !important;
+    transform: none !important;
+    filter: none !important;
+  }
+}

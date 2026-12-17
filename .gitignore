@@ -1,0 +1,25 @@
+# Firmware secrets (never commit local Wi-Fi passwords or device tokens)
+secrets.h
+
+# Environment files
+.env
+**/.env
+*.local
+
+# Dependencies and build outputs
+node_modules/
+**/node_modules/
+client/dist/
+build/
+
+# Runtime local storage and backups
+server/data/*.json
+server/data/.session-secret
+server/data/backups/
+backups/
+*.tmp
+dist/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
