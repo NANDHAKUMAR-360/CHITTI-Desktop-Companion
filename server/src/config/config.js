@@ -129,6 +129,34 @@ function loadConfig(overrides = {}) {
       10000,
       'DEVICE_OFFLINE_THRESHOLD_MS'
     ),
+    supabaseCacheTtlDeviceMs: parseIntInRange(
+      overrides.supabaseCacheTtlDeviceMs ?? process.env.SUPABASE_CACHE_TTL_DEVICE_MS,
+      1000,
+      'SUPABASE_CACHE_TTL_DEVICE_MS',
+      0,
+      300000
+    ),
+    supabaseCacheTtlCommandMs: parseIntInRange(
+      overrides.supabaseCacheTtlCommandMs ?? process.env.SUPABASE_CACHE_TTL_COMMAND_MS,
+      1000,
+      'SUPABASE_CACHE_TTL_COMMAND_MS',
+      0,
+      300000
+    ),
+    supabaseCacheTtlScheduleMs: parseIntInRange(
+      overrides.supabaseCacheTtlScheduleMs ?? process.env.SUPABASE_CACHE_TTL_SCHEDULE_MS,
+      5000,
+      'SUPABASE_CACHE_TTL_SCHEDULE_MS',
+      0,
+      300000
+    ),
+    supabaseCacheTtlSettingsMs: parseIntInRange(
+      overrides.supabaseCacheTtlSettingsMs ?? process.env.SUPABASE_CACHE_TTL_SETTINGS_MS,
+      5000,
+      'SUPABASE_CACHE_TTL_SETTINGS_MS',
+      0,
+      300000
+    ),
     storageFile,
     maxCommandHistory: parseIntInRange(
       overrides.maxCommandHistory ?? process.env.MAX_COMMAND_HISTORY,

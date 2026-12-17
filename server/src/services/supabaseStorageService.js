@@ -80,9 +80,16 @@ function createIpv4KeepAliveFetch() {
  * and write-through caching so 350ms ESP32 syncs remain fast over HTTPS.
  */
 class SupabaseStorageService {
-  constructor({ url, serviceRoleKey, logger, client = null }) {
+  constructor({ url, serviceRoleKey, logger, client = null, cacheTtls = {}, nowFn = () => Date.now() }) {
     this.url = url;
     this.logger = logger;
+    this.nowFn = nowFn;
+    this.ttls = {
+      deviceMs: Number.isFinite(cacheTtls.deviceMs) ? cacheTtls.deviceMs : 1000,
+      commandMs: Number.isFinite(cacheTtls.commandMs) ? cacheTtls.commandMs : 1000,
+      scheduleMs: Number.isFinite(cacheTtls.scheduleMs) ? cacheTtls.scheduleMs : 5000,
+      settingsMs: Number.isFinite(cacheTtls.settingsMs) ? cacheTtls.settingsMs : 5000
+    };
     this.client = client || createClient(url, serviceRoleKey, {
       auth: {
         autoRefreshToken: false,
@@ -102,7 +109,16 @@ class SupabaseStorageService {
     };
     this.initialized = false;
     this.lastDeviceCloudSyncAt = new Map();
+    this.inflightReads = new Map();
     this.cache = {
+      devices: new Map(),
+      commands: new Map(),
+      events: new Map(),
+      reminders: new Map(),
+      reminderLogs: new Map(),
+      settings: new Map()
+    };
+    this.cacheFetchedAt = {
       devices: new Map(),
       commands: new Map(),
       events: new Map(),
@@ -123,6 +139,12 @@ class SupabaseStorageService {
     this.cache.reminders.clear();
     this.cache.reminderLogs.clear();
     this.cache.settings.clear();
+    this.cacheFetchedAt.devices.clear();
+    this.cacheFetchedAt.commands.clear();
+    this.cacheFetchedAt.events.clear();
+    this.cacheFetchedAt.reminders.clear();
+    this.cacheFetchedAt.reminderLogs.clear();
+    this.cacheFetchedAt.settings.clear();
     this.lastDeviceCloudSyncAt.clear();
   }
 
@@ -312,31 +334,110 @@ class SupabaseStorageService {
     );
   }
 
-  async getDevice(deviceId, { refresh = false } = {}) {
-    if (!refresh && this.cache.devices.has(deviceId)) {
-      const cached = this.cache.devices.get(deviceId);
-      return cached ? structuredClone(cached) : null;
+  async #readWithCache({
+    bucket,
+    deviceId,
+    ttlMs,
+    refresh = false,
+    throwOnError = false,
+    forceRemote = false,
+    fetchRemote
+  }) {
+    const cacheMap = this.cache[bucket];
+    const metaMap = this.cacheFetchedAt[bucket];
+    const hasCached = cacheMap.has(deviceId);
+    const fetchedAt = metaMap.get(deviceId) || 0;
+    const isFresh = hasCached && ttlMs > 0 && (this.nowFn() - fetchedAt) < ttlMs;
+
+    if (!refresh && !forceRemote && isFresh) {
+      const cached = cacheMap.get(deviceId);
+      return cached ? structuredClone(cached) : cached;
     }
-    const { data, error } = await this.client
-      .from('chitti_devices')
-      .select('*')
-      .eq('device_id', deviceId)
-      .maybeSingle();
-    if (error) throw new Error(`Supabase getDevice error: ${error.message}`);
-    const mapped = this.#mapDeviceFromRow(data);
-    this.cache.devices.set(deviceId, mapped ? structuredClone(mapped) : null);
-    return mapped;
+
+    const inflightKey = `${bucket}:${deviceId}`;
+    let reqPromise = forceRemote ? null : this.inflightReads.get(inflightKey);
+    if (!reqPromise) {
+      reqPromise = (async () => {
+        const mapped = await fetchRemote();
+        cacheMap.set(deviceId, mapped ? structuredClone(mapped) : mapped);
+        metaMap.set(deviceId, this.nowFn());
+        return mapped;
+      })().finally(() => {
+        if (!forceRemote && this.inflightReads.get(inflightKey) === reqPromise) {
+          this.inflightReads.delete(inflightKey);
+        }
+      });
+      if (!forceRemote) {
+        this.inflightReads.set(inflightKey, reqPromise);
+      }
+    }
+
+    try {
+      const fresh = await reqPromise;
+      return fresh ? structuredClone(fresh) : fresh;
+    } catch (err) {
+      if (!throwOnError && hasCached) {
+        this.logger?.warn('Supabase read failed; returning cached fallback', {
+          bucket,
+          deviceId,
+          error: err.message
+        });
+        const cached = cacheMap.get(deviceId);
+        return cached ? structuredClone(cached) : cached;
+      }
+      throw err;
+    }
+  }
+
+  async getDevice(deviceId, { refresh = false, throwOnError = false, forceRemote = false } = {}) {
+    return this.#readWithCache({
+      bucket: 'devices',
+      deviceId,
+      ttlMs: this.ttls.deviceMs,
+      refresh,
+      throwOnError,
+      forceRemote,
+      fetchRemote: async () => {
+        const { data, error } = await this.client
+          .from('chitti_devices')
+          .select('*')
+          .eq('device_id', deviceId)
+          .maybeSingle();
+        if (error) throw new Error(`Supabase getDevice error: ${error.message}`);
+        return this.#mapDeviceFromRow(data);
+      }
+    });
   }
 
   async upsertDevice(deviceId, updater) {
     return this.#serialized('devices', async () => {
-      const current = await this.getDevice(deviceId);
-      const updated = updater(current);
+      const cachedCurrent = await this.getDevice(deviceId);
+      const candidate = updater(cachedCurrent ? structuredClone(cachedCurrent) : null);
       const lastFlush = this.lastDeviceCloudSyncAt.get(deviceId) || 0;
-      const nowMs = Date.now();
-      const mustFlush = this.#significantDeviceChange(current, updated) || (nowMs - lastFlush >= 2000);
+      const nowMs = this.nowFn();
+      const mustFlush = this.#significantDeviceChange(cachedCurrent, candidate) || (nowMs - lastFlush >= 2000);
 
+      let updated = candidate;
       if (mustFlush) {
+        const remoteCurrent = await this.getDevice(deviceId, {
+          refresh: true,
+          throwOnError: true,
+          forceRemote: true
+        });
+        let effectiveBase = cachedCurrent;
+        if (remoteCurrent) {
+          const remoteNewer =
+            !cachedCurrent ||
+            remoteCurrent.lastSeenMs > cachedCurrent.lastSeenMs ||
+            remoteCurrent.heartbeatCount > cachedCurrent.heartbeatCount;
+          if (remoteNewer) {
+            effectiveBase = remoteCurrent;
+          }
+        }
+        updated = effectiveBase === cachedCurrent
+          ? candidate
+          : updater(structuredClone(effectiveBase));
+
         const { error } = await this.client
           .from('chitti_devices')
           .upsert({
@@ -346,35 +447,45 @@ class SupabaseStorageService {
             last_seen_ms: updated.lastSeenMs,
             heartbeat_count: updated.heartbeatCount,
             status: updated.status,
-            updated_at: new Date().toISOString()
+            updated_at: new Date(nowMs).toISOString()
           }, { onConflict: 'device_id' });
         if (error) throw new Error(`Supabase upsertDevice error: ${error.message}`);
         this.lastDeviceCloudSyncAt.set(deviceId, nowMs);
       }
 
       this.cache.devices.set(deviceId, structuredClone(updated));
+      this.cacheFetchedAt.devices.set(deviceId, nowMs);
       return structuredClone(updated);
     });
   }
 
-  async getDeviceCommands(deviceId, { refresh = false } = {}) {
-    if (!refresh && this.cache.commands.has(deviceId)) {
-      return structuredClone(this.cache.commands.get(deviceId));
-    }
-    const { data, error } = await this.client
-      .from('chitti_commands')
-      .select('*')
-      .eq('device_id', deviceId)
-      .order('created_at', { ascending: true });
-    if (error) throw new Error(`Supabase getDeviceCommands error: ${error.message}`);
-    const mapped = (data || []).map((r) => this.#mapCommandFromRow(r));
-    this.cache.commands.set(deviceId, structuredClone(mapped));
-    return mapped;
+  async getDeviceCommands(deviceId, { refresh = false, throwOnError = false, forceRemote = false } = {}) {
+    return this.#readWithCache({
+      bucket: 'commands',
+      deviceId,
+      ttlMs: this.ttls.commandMs,
+      refresh,
+      throwOnError,
+      forceRemote,
+      fetchRemote: async () => {
+        const { data, error } = await this.client
+          .from('chitti_commands')
+          .select('*')
+          .eq('device_id', deviceId)
+          .order('created_at', { ascending: true });
+        if (error) throw new Error(`Supabase getDeviceCommands error: ${error.message}`);
+        return (data || []).map((r) => this.#mapCommandFromRow(r));
+      }
+    });
   }
 
   async mutateDeviceCommands(deviceId, mutator) {
     return this.#serialized('commands', async () => {
-      const current = await this.getDeviceCommands(deviceId);
+      const current = await this.getDeviceCommands(deviceId, {
+        refresh: true,
+        throwOnError: true,
+        forceRemote: true
+      });
       const workingCopy = structuredClone(current);
       const { nextList, result } = mutator(workingCopy);
 
@@ -400,28 +511,38 @@ class SupabaseStorageService {
       }
 
       this.cache.commands.set(deviceId, structuredClone(nextList));
+      this.cacheFetchedAt.commands.set(deviceId, this.nowFn());
       return structuredClone(result);
     });
   }
 
-  async getEvents(deviceId, { refresh = false } = {}) {
-    if (!refresh && this.cache.events.has(deviceId)) {
-      return structuredClone(this.cache.events.get(deviceId));
-    }
-    const { data, error } = await this.client
-      .from('chitti_calendar_events')
-      .select('*')
-      .eq('device_id', deviceId)
-      .order('event_date', { ascending: true });
-    if (error) throw new Error(`Supabase getEvents error: ${error.message}`);
-    const mapped = (data || []).map((r) => this.#mapEventFromRow(r));
-    this.cache.events.set(deviceId, structuredClone(mapped));
-    return mapped;
+  async getEvents(deviceId, { refresh = false, throwOnError = false, forceRemote = false } = {}) {
+    return this.#readWithCache({
+      bucket: 'events',
+      deviceId,
+      ttlMs: this.ttls.scheduleMs,
+      refresh,
+      throwOnError,
+      forceRemote,
+      fetchRemote: async () => {
+        const { data, error } = await this.client
+          .from('chitti_calendar_events')
+          .select('*')
+          .eq('device_id', deviceId)
+          .order('event_date', { ascending: true });
+        if (error) throw new Error(`Supabase getEvents error: ${error.message}`);
+        return (data || []).map((r) => this.#mapEventFromRow(r));
+      }
+    });
   }
 
   async mutateEvents(deviceId, mutator) {
     return this.#serialized('events', async () => {
-      const current = await this.getEvents(deviceId);
+      const current = await this.getEvents(deviceId, {
+        refresh: true,
+        throwOnError: true,
+        forceRemote: true
+      });
       const workingCopy = structuredClone(current);
       const { nextList, result } = mutator(workingCopy);
 
@@ -447,27 +568,37 @@ class SupabaseStorageService {
       }
 
       this.cache.events.set(deviceId, structuredClone(nextList));
+      this.cacheFetchedAt.events.set(deviceId, this.nowFn());
       return structuredClone(result);
     });
   }
 
-  async getReminders(deviceId, { refresh = false } = {}) {
-    if (!refresh && this.cache.reminders.has(deviceId)) {
-      return structuredClone(this.cache.reminders.get(deviceId));
-    }
-    const { data, error } = await this.client
-      .from('chitti_reminders')
-      .select('*')
-      .eq('device_id', deviceId);
-    if (error) throw new Error(`Supabase getReminders error: ${error.message}`);
-    const mapped = (data || []).map((r) => this.#mapReminderFromRow(r));
-    this.cache.reminders.set(deviceId, structuredClone(mapped));
-    return mapped;
+  async getReminders(deviceId, { refresh = false, throwOnError = false, forceRemote = false } = {}) {
+    return this.#readWithCache({
+      bucket: 'reminders',
+      deviceId,
+      ttlMs: this.ttls.scheduleMs,
+      refresh,
+      throwOnError,
+      forceRemote,
+      fetchRemote: async () => {
+        const { data, error } = await this.client
+          .from('chitti_reminders')
+          .select('*')
+          .eq('device_id', deviceId);
+        if (error) throw new Error(`Supabase getReminders error: ${error.message}`);
+        return (data || []).map((r) => this.#mapReminderFromRow(r));
+      }
+    });
   }
 
   async mutateReminders(deviceId, mutator) {
     return this.#serialized('reminders', async () => {
-      const current = await this.getReminders(deviceId);
+      const current = await this.getReminders(deviceId, {
+        refresh: true,
+        throwOnError: true,
+        forceRemote: true
+      });
       const workingCopy = structuredClone(current);
       const { nextList, result } = mutator(workingCopy);
 
@@ -493,6 +624,7 @@ class SupabaseStorageService {
       }
 
       this.cache.reminders.set(deviceId, structuredClone(nextList));
+      this.cacheFetchedAt.reminders.set(deviceId, this.nowFn());
       return structuredClone(result);
     });
   }
@@ -523,30 +655,33 @@ class SupabaseStorageService {
       const currentLogs = this.cache.reminderLogs.get(deviceId) || [];
       const nextLogs = [structuredClone(entry), ...currentLogs.filter((l) => l.id !== entry.id)].slice(0, 50);
       this.cache.reminderLogs.set(deviceId, nextLogs);
+      this.cacheFetchedAt.reminderLogs.set(deviceId, this.nowFn());
       return structuredClone(entry);
     });
   }
 
-  async getSchedules(deviceId, { refresh = false } = {}) {
-    const [calendarEvents, reminders] = await Promise.all([
-      this.getEvents(deviceId, { refresh }),
-      this.getReminders(deviceId, { refresh })
+  async getSchedules(deviceId, { refresh = false, throwOnError = false } = {}) {
+    const [calendarEvents, reminders, reminderLogs] = await Promise.all([
+      this.getEvents(deviceId, { refresh, throwOnError }),
+      this.getReminders(deviceId, { refresh, throwOnError }),
+      this.#readWithCache({
+        bucket: 'reminderLogs',
+        deviceId,
+        ttlMs: this.ttls.scheduleMs,
+        refresh,
+        throwOnError,
+        fetchRemote: async () => {
+          const logsRes = await this.client
+            .from('chitti_reminder_logs')
+            .select('*')
+            .eq('device_id', deviceId)
+            .order('triggered_at', { ascending: false })
+            .limit(50);
+          if (logsRes.error) throw new Error(`Supabase getSchedules logs error: ${logsRes.error.message}`);
+          return (logsRes.data || []).map((r) => this.#mapReminderLogFromRow(r));
+        }
+      })
     ]);
-
-    let reminderLogs;
-    if (!refresh && this.cache.reminderLogs.has(deviceId)) {
-      reminderLogs = structuredClone(this.cache.reminderLogs.get(deviceId));
-    } else {
-      const logsRes = await this.client
-        .from('chitti_reminder_logs')
-        .select('*')
-        .eq('device_id', deviceId)
-        .order('triggered_at', { ascending: false })
-        .limit(50);
-      if (logsRes.error) throw new Error(`Supabase getSchedules logs error: ${logsRes.error.message}`);
-      reminderLogs = (logsRes.data || []).map((r) => this.#mapReminderLogFromRow(r));
-      this.cache.reminderLogs.set(deviceId, structuredClone(reminderLogs));
-    }
 
     return {
       calendarEvents,
@@ -555,25 +690,33 @@ class SupabaseStorageService {
     };
   }
 
-  async getSettings(deviceId, { refresh = false } = {}) {
-    if (!refresh && this.cache.settings.has(deviceId)) {
-      const cached = this.cache.settings.get(deviceId);
-      return cached ? structuredClone(cached) : null;
-    }
-    const { data, error } = await this.client
-      .from('chitti_dashboard_settings')
-      .select('*')
-      .eq('device_id', deviceId)
-      .maybeSingle();
-    if (error) throw new Error(`Supabase getSettings error: ${error.message}`);
-    const mapped = data ? { deviceId: data.device_id, ...(data.settings || {}), updatedAt: data.updated_at } : null;
-    this.cache.settings.set(deviceId, mapped ? structuredClone(mapped) : null);
-    return mapped;
+  async getSettings(deviceId, { refresh = false, throwOnError = false, forceRemote = false } = {}) {
+    return this.#readWithCache({
+      bucket: 'settings',
+      deviceId,
+      ttlMs: this.ttls.settingsMs,
+      refresh,
+      throwOnError,
+      forceRemote,
+      fetchRemote: async () => {
+        const { data, error } = await this.client
+          .from('chitti_dashboard_settings')
+          .select('*')
+          .eq('device_id', deviceId)
+          .maybeSingle();
+        if (error) throw new Error(`Supabase getSettings error: ${error.message}`);
+        return data ? { deviceId: data.device_id, ...(data.settings || {}), updatedAt: data.updated_at } : null;
+      }
+    });
   }
 
   async upsertSettings(deviceId, updater) {
     return this.#serialized('settings', async () => {
-      const current = await this.getSettings(deviceId);
+      const current = await this.getSettings(deviceId, {
+        refresh: true,
+        throwOnError: true,
+        forceRemote: true
+      });
       const updated = updater(current);
       const updatedAt = new Date().toISOString();
       const { deviceId: _d, updatedAt: _u, ...settingsBody } = updated || {};
@@ -587,6 +730,7 @@ class SupabaseStorageService {
       if (error) throw new Error(`Supabase upsertSettings error: ${error.message}`);
       const stored = { deviceId, ...settingsBody, updatedAt };
       this.cache.settings.set(deviceId, structuredClone(stored));
+      this.cacheFetchedAt.settings.set(deviceId, this.nowFn());
       return stored;
     });
   }

@@ -60,8 +60,9 @@ function createDeviceService({ storage, config, logger }) {
     return formatDeviceView(deviceId, updated);
   }
 
-  async function getDeviceStatus(deviceId) {
-    const record = await storage.getDevice(deviceId);
+  async function getDeviceStatus(deviceId, options = {}) {
+    const refresh = options.refresh !== undefined ? Boolean(options.refresh) : true;
+    const record = await storage.getDevice(deviceId, { refresh });
     return formatDeviceView(deviceId, record);
   }
 

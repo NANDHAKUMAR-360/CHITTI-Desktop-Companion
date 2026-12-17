@@ -62,15 +62,15 @@ function createCommandService({ storage, config, logger }) {
     return toClientCommand(command);
   }
 
-  async function getPendingCommands(deviceId, { markDelivered = false, deviceFormat = false } = {}) {
+  async function getPendingCommands(deviceId, { markDelivered = false, deviceFormat = false, refresh = false } = {}) {
     if (!markDelivered) {
-      const list = await storage.getDeviceCommands(deviceId);
+      const list = await storage.getDeviceCommands(deviceId, { refresh });
       const unacked = list.filter((c) => c.status !== 'ACKNOWLEDGED');
       return unacked.map(deviceFormat ? toDeviceCommand : toClientCommand);
     }
 
-    // Fast path: avoid unnecessary transaction/disk flush on idle sync polls
-    const currentList = await storage.getDeviceCommands(deviceId);
+    // Fast path: avoid unnecessary transaction/Supabase flush on idle sync polls
+    const currentList = await storage.getDeviceCommands(deviceId, { refresh });
     if (!currentList.some((c) => c.status !== 'ACKNOWLEDGED')) {
       return [];
     }
@@ -157,13 +157,13 @@ function createCommandService({ storage, config, logger }) {
     return summary;
   }
 
-  async function getRecentCommands(deviceId, limit = 25) {
-    const list = await storage.getDeviceCommands(deviceId);
+  async function getRecentCommands(deviceId, limit = 25, { refresh = false } = {}) {
+    const list = await storage.getDeviceCommands(deviceId, { refresh });
     return list.slice(-limit).reverse().map(toClientCommand);
   }
 
-  async function getCommandById(deviceId, commandId) {
-    const list = await storage.getDeviceCommands(deviceId);
+  async function getCommandById(deviceId, commandId, { refresh = false } = {}) {
+    const list = await storage.getDeviceCommands(deviceId, { refresh });
     const found = list.find((c) => c.id === commandId);
     return found ? toClientCommand(found) : null;
   }

@@ -1,12 +1,12 @@
 import { apiRequest, setStoredSessionToken } from './api';
 import { DEFAULT_DEVICE_ID } from '../utils/constants';
 
-export async function fetchHealth() {
-  return apiRequest('/api/health', { timeoutMs: 4000 });
+export async function fetchHealth(timeoutMs = 15000) {
+  return apiRequest('/api/health', { timeoutMs });
 }
 
-export async function fetchAuthSession() {
-  return apiRequest('/api/auth/session', { timeoutMs: 4000 });
+export async function fetchAuthSession(timeoutMs = 15000) {
+  return apiRequest('/api/auth/session', { timeoutMs });
 }
 
 export async function loginDashboard(passcode) {
@@ -27,6 +27,6 @@ export async function logoutDashboard() {
   }
 }
 
-export async function fetchDashboardStatus(deviceId = DEFAULT_DEVICE_ID) {
-  return apiRequest(`/api/dashboard/status?deviceId=${encodeURIComponent(deviceId)}`);
+export async function fetchDashboardStatus(deviceId = DEFAULT_DEVICE_ID, timeoutMs = 10000) {
+  return apiRequest(`/api/dashboard/status?deviceId=${encodeURIComponent(deviceId)}`, { timeoutMs });
 }

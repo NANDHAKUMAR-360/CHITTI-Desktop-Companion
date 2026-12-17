@@ -1,7 +1,7 @@
 const { AppError, validateDeviceId, VALID_COMMAND_TYPES } = require('../utils/validators');
 
 const FIRMWARE_CAPABILITIES = {
-  firmwareStage: '4.2',
+  firmwareStage: '4.3',
   httpPollingEnabledInFirmware: true,
   rebootSupported: false,
   bootReplaySupported: false,
@@ -18,9 +18,9 @@ function createDashboardController({ deviceService, commandService, scheduleServ
     try {
       const deviceId = validateDeviceId(req.query.deviceId, config.defaultDeviceId);
       const [device, pendingCommands, recentCommands, schedule] = await Promise.all([
-        deviceService.getDeviceStatus(deviceId),
-        commandService.getPendingCommands(deviceId, { markDelivered: false }),
-        commandService.getRecentCommands(deviceId, 20),
+        deviceService.getDeviceStatus(deviceId, { refresh: true }),
+        commandService.getPendingCommands(deviceId, { markDelivered: false, refresh: true }),
+        commandService.getRecentCommands(deviceId, 20, { refresh: true }),
         scheduleService.getScheduleSnapshot(deviceId)
       ]);
 
@@ -45,8 +45,8 @@ function createDashboardController({ deviceService, commandService, scheduleServ
     try {
       const deviceId = validateDeviceId(req.query.deviceId, config.defaultDeviceId);
       const [pending, recent] = await Promise.all([
-        commandService.getPendingCommands(deviceId, { markDelivered: false }),
-        commandService.getRecentCommands(deviceId, 30)
+        commandService.getPendingCommands(deviceId, { markDelivered: false, refresh: true }),
+        commandService.getRecentCommands(deviceId, 30, { refresh: true })
       ]);
 
       res.json({
@@ -68,7 +68,7 @@ function createDashboardController({ deviceService, commandService, scheduleServ
       if (!commandId) {
         throw new AppError(400, 'VALIDATION_ERROR', 'command id is required');
       }
-      const command = await commandService.getCommandById(deviceId, commandId);
+      const command = await commandService.getCommandById(deviceId, commandId, { refresh: true });
       if (!command) {
         throw new AppError(404, 'COMMAND_NOT_FOUND', `Command not found: ${commandId}`);
       }

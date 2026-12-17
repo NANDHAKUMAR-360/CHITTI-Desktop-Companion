@@ -129,6 +129,9 @@ export function ChittiProvider({ children }) {
   const lastHealthAtRef = useRef(0);
   const lastToastRef = useRef({ sig: '', at: 0 });
   const lastDispatchRef = useRef({ key: '', at: 0 });
+  const refreshTokenRef = useRef(0);
+  const activeRefreshRef = useRef(null);
+  const pendingFullPromiseRef = useRef(null);
 
   const notify = useCallback((type, title, message) => {
     const sig = `${type}|${title}|${message}`;
@@ -179,63 +182,117 @@ export function ChittiProvider({ children }) {
     });
   }, []);
 
-  const refreshConnection = useCallback(async ({ full = false } = {}) => {
-    const reqSeq = actionSeqRef.current;
-    try {
-      const needFull = full || !authRef.current.checked || !authRef.current.authenticated || (Date.now() - lastHealthAtRef.current) > 8000;
-      let isAuthed = authRef.current.authenticated;
+  const runRefresh = useCallback((isFull) => {
+    const myToken = refreshTokenRef.current + 1;
+    refreshTokenRef.current = myToken;
+    const entry = { token: myToken, full: isFull, promise: null };
+    activeRefreshRef.current = entry;
 
-      if (needFull) {
-        const [health, session] = await Promise.all([fetchHealth(), fetchAuthSession()]);
-        lastHealthAtRef.current = Date.now();
-        setBackendOnline(true);
-        setHealthInfo(health);
-        setAuthState({
-          checked: true,
-          authRequired: session.authRequired,
-          authenticated: session.authenticated
-        });
-        isAuthed = session.authenticated;
-      }
+    const execPromise = (async () => {
+      const reqSeq = actionSeqRef.current;
+      try {
+        const needFull = isFull || !authRef.current.checked || !authRef.current.authenticated || (Date.now() - lastHealthAtRef.current) > 15000;
+        let isAuthed = authRef.current.authenticated;
 
-      if (isAuthed) {
-        const dash = await fetchDashboardStatus(DEFAULT_DEVICE_ID);
-        setBackendOnline(true);
-        setDevice(dash.device);
-        setPendingCount(dash.pendingCount);
-        setRecentCommands(dash.recentCommands || []);
-        if (dash.capabilities) setCapabilities(dash.capabilities);
-
-        // Never overwrite optimistic UI while a user command is in flight or newer click arrived
-        if (dash.device?.online && dash.device?.status) {
-          setPreviewState((prev) => {
-            if (reqSeq !== actionSeqRef.current) return prev;
-            if (syncPhaseRef.current === 'sending' || syncPhaseRef.current === 'pending' || syncPhaseRef.current === 'delivered') {
-              return prev;
-            }
-            return {
-              ...prev,
-              emotion: dash.device.status.emotion || prev.emotion,
-              page: dash.device.status.page || prev.page,
-              sleeping: Boolean(dash.device.status.sleeping),
-              caption: dash.device.status.activeMsg || ''
-            };
+        if (needFull) {
+          // Generous timeout on initial / manual check to tolerate Render free-tier cold starts
+          const probeTimeout = isFull || !authRef.current.checked ? 20000 : 10000;
+          const [health, session] = await Promise.all([
+            fetchHealth(probeTimeout),
+            fetchAuthSession(probeTimeout)
+          ]);
+          lastHealthAtRef.current = Date.now();
+          setBackendOnline(true);
+          setHealthInfo(health);
+          setAuthState({
+            checked: true,
+            authRequired: session.authRequired,
+            authenticated: session.authenticated
           });
+          isAuthed = session.authenticated;
+        }
+
+        if (isAuthed) {
+          const dash = await fetchDashboardStatus(DEFAULT_DEVICE_ID, isFull ? 15000 : 10000);
+          setBackendOnline(true);
+          setDevice(dash.device);
+          setPendingCount(dash.pendingCount);
+          setRecentCommands(dash.recentCommands || []);
+          if (dash.capabilities) setCapabilities(dash.capabilities);
+
+          // Never overwrite optimistic UI while a user command is in flight or newer click arrived
+          if (dash.device?.online && dash.device?.status) {
+            setPreviewState((prev) => {
+              if (reqSeq !== actionSeqRef.current) return prev;
+              if (syncPhaseRef.current === 'sending' || syncPhaseRef.current === 'pending' || syncPhaseRef.current === 'delivered') {
+                return prev;
+              }
+              return {
+                ...prev,
+                emotion: dash.device.status.emotion || prev.emotion,
+                page: dash.device.status.page || prev.page,
+                sleeping: Boolean(dash.device.status.sleeping),
+                caption: dash.device.status.activeMsg || ''
+              };
+            });
+          }
+        }
+        return { backendOnline: true, session: { authenticated: isAuthed } };
+      } catch (err) {
+        if (err.status === 401) {
+          setStoredSessionToken('');
+          setBackendOnline(true);
+          setAuthState({ checked: true, authRequired: true, authenticated: false });
+          return { backendOnline: true, session: { authRequired: true, authenticated: false } };
+        }
+        setBackendOnline(false);
+        setAuthState((prev) => ({ ...prev, checked: true }));
+        return { backendOnline: false, error: err };
+      } finally {
+        if (activeRefreshRef.current?.token === myToken) {
+          activeRefreshRef.current = null;
         }
       }
-      return { backendOnline: true, session: { authenticated: isAuthed } };
-    } catch (err) {
-      if (err.status === 401) {
-        setStoredSessionToken('');
-        setBackendOnline(true);
-        setAuthState({ checked: true, authRequired: true, authenticated: false });
-        return { backendOnline: true, session: { authRequired: true, authenticated: false } };
-      }
-      setBackendOnline(false);
-      setAuthState((prev) => ({ ...prev, checked: true }));
-      return { backendOnline: false, error: err };
-    }
+    })();
+
+    entry.promise = execPromise;
+    return execPromise;
   }, []);
+
+  const refreshConnection = useCallback(async ({ full = false } = {}) => {
+    if (pendingFullPromiseRef.current) {
+      return full ? pendingFullPromiseRef.current : { skippedInFlight: true };
+    }
+
+    const current = activeRefreshRef.current;
+    if (current) {
+      if (!full) {
+        return { skippedInFlight: true };
+      }
+      if (current.full) {
+        return current.promise;
+      }
+      const queued = (async () => {
+        try {
+          while (activeRefreshRef.current) {
+            if (activeRefreshRef.current.full) {
+              return await activeRefreshRef.current.promise;
+            }
+            await activeRefreshRef.current.promise.catch(() => {});
+          }
+          return await runRefresh(true);
+        } finally {
+          if (pendingFullPromiseRef.current === queued) {
+            pendingFullPromiseRef.current = null;
+          }
+        }
+      })();
+      pendingFullPromiseRef.current = queued;
+      return queued;
+    }
+
+    return runRefresh(Boolean(full));
+  }, [runRefresh]);
 
   useEffect(() => {
     refreshConnection({ full: true });
@@ -499,7 +556,7 @@ export function ChittiProvider({ children }) {
   const unlockDashboard = useCallback(async (passcode) => {
     const res = await loginDashboard(passcode);
     setAuthState({ checked: true, authRequired: res.authRequired, authenticated: true });
-    await refreshConnection();
+    await refreshConnection({ full: true });
     notify('success', 'Dashboard Unlocked', 'Authenticated session active.');
     return res;
   }, [notify, refreshConnection]);

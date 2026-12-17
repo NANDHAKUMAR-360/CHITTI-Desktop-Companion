@@ -34,7 +34,13 @@ function createApp(configOverrides = {}) {
     ? new SupabaseStorageService({
         url: config.supabaseUrl,
         serviceRoleKey: config.supabaseServiceRoleKey,
-        logger
+        logger,
+        cacheTtls: {
+          deviceMs: config.supabaseCacheTtlDeviceMs,
+          commandMs: config.supabaseCacheTtlCommandMs,
+          scheduleMs: config.supabaseCacheTtlScheduleMs,
+          settingsMs: config.supabaseCacheTtlSettingsMs
+        }
       })
     : new JsonStorageService(config.storageFile, logger);
 

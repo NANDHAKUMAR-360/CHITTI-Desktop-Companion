@@ -6,7 +6,7 @@ export default function Notifications() {
   if (notifications.length === 0) return null;
 
   return (
-    <div className="fixed bottom-4 right-4 z-40 flex w-[calc(100%-2rem)] max-w-sm flex-col gap-2">
+    <div className="fixed bottom-20 right-4 z-40 flex w-[calc(100%-2rem)] max-w-sm flex-col gap-2 lg:bottom-4">
       {notifications.map((n) => (
         <div
           key={n.id}

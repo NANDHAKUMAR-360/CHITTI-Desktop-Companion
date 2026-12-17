@@ -6,6 +6,7 @@ const { loadConfig } = require('../src/config/config');
 const { SupabaseStorageService } = require('../src/services/supabaseStorageService');
 const { inspectAndNormalizeState } = require('../scripts/migrateJsonToSupabase');
 const { createCommandService } = require('../src/services/commandService');
+const { createDeviceService } = require('../src/services/deviceService');
 
 function createInMemorySupabaseStub() {
   const tables = {
@@ -18,6 +19,8 @@ function createInMemorySupabaseStub() {
   };
 
   let failNextUpsertTable = null;
+  let failNextSelectTable = null;
+  const selectCounts = new Map();
 
   function from(tableName) {
     const store = tables[tableName];
@@ -28,20 +31,12 @@ function createInMemorySupabaseStub() {
         let orderCol = null;
         let asc = true;
         let lim = null;
-        const chain = {
-          eq(col, val) { filters.push([col, val]); return chain; },
-          order(col, opts = {}) { orderCol = col; asc = opts.ascending !== false; return chain; },
-          limit(n) { lim = n; return chain; },
-          async maybeSingle() {
-            const rows = applyQuery();
-            return { data: rows[0] || null, error: null };
-          },
-          then(resolve) {
-            const rows = applyQuery();
-            resolve({ data: rows, error: null });
+        const executeSelect = () => {
+          selectCounts.set(tableName, (selectCounts.get(tableName) || 0) + 1);
+          if (failNextSelectTable === tableName) {
+            failNextSelectTable = null;
+            return { data: null, error: { message: 'Simulated transient SELECT failure' } };
           }
-        };
-        function applyQuery() {
           let rows = [...store.values()];
           for (const [col, val] of filters) {
             rows = rows.filter((r) => r[col] === val);
@@ -53,8 +48,21 @@ function createInMemorySupabaseStub() {
             });
           }
           if (lim !== null) rows = rows.slice(0, lim);
-          return rows;
-        }
+          return { data: rows.map((r) => structuredClone(r)), error: null };
+        };
+        const chain = {
+          eq(col, val) { filters.push([col, val]); return chain; },
+          order(col, opts = {}) { orderCol = col; asc = opts.ascending !== false; return chain; },
+          limit(n) { lim = n; return chain; },
+          async maybeSingle() {
+            const res = executeSelect();
+            if (res.error) return res;
+            return { data: res.data[0] || null, error: null };
+          },
+          then(resolve) {
+            resolve(executeSelect());
+          }
+        };
         return chain;
       },
       async upsert(records, opts = {}) {
@@ -92,7 +100,10 @@ function createInMemorySupabaseStub() {
 
   return {
     from,
-    failNextUpsert(table) { failNextUpsertTable = table; }
+    failNextUpsert(table) { failNextUpsertTable = table; },
+    failNextSelect(table) { failNextSelectTable = table; },
+    getSelectCount(table) { return selectCounts.get(table) || 0; },
+    resetCounts() { selectCounts.clear(); }
   };
 }
 
@@ -284,4 +295,267 @@ test('Stage 5: JSON migration validator removes duplicate IDs and sanitizes prun
   assert.equal(prepared.remindersByDevice.CHITTI_001[0].lastCommandId, null);
   assert.equal(prepared.logsByDevice.CHITTI_001[0].reminderId, 'r1');
   assert.equal(prepared.logsByDevice.CHITTI_001[0].commandId, null);
+});
+
+test('Stage 5 cross-instance cache sync: fresh device heartbeat visibility & offline threshold across instances', async () => {
+  const stubClient = createInMemorySupabaseStub();
+  const logger = { info() {}, warn() {}, error() {}, debug() {} };
+  let nowMs = 1797537000000;
+
+  const localStorage = new SupabaseStorageService({
+    url: 'https://example.supabase.co',
+    serviceRoleKey: 'stub-key',
+    logger,
+    client: stubClient,
+    cacheTtls: { deviceMs: 1000, commandMs: 1000, scheduleMs: 5000, settingsMs: 5000 },
+    nowFn: () => nowMs
+  });
+  const renderStorage = new SupabaseStorageService({
+    url: 'https://example.supabase.co',
+    serviceRoleKey: 'stub-key',
+    logger,
+    client: stubClient,
+    cacheTtls: { deviceMs: 1000, commandMs: 1000, scheduleMs: 5000, settingsMs: 5000 },
+    nowFn: () => nowMs
+  });
+
+  const cfg = { deviceOfflineThresholdMs: 10000, pollingIntervalMs: 350, maxCommandHistory: 100 };
+  const localDeviceSvc = createDeviceService({ storage: localStorage, config: cfg, logger });
+  const renderDeviceSvc = createDeviceService({ storage: renderStorage, config: cfg, logger });
+
+  // Initial local heartbeat -> Render caches/reads fresh status
+  await localDeviceSvc.recordHeartbeat({
+    deviceId: 'CHITTI_001',
+    emotion: 'HAPPY',
+    sleeping: false,
+    wifiConnected: true,
+    firmwareVersion: '4.3.0',
+    uptimeSec: 100
+  });
+  const initialRenderView = await renderDeviceSvc.getDeviceStatus('CHITTI_001');
+  assert.equal(initialRenderView.online, true);
+  assert.equal(initialRenderView.heartbeatCount, 1);
+
+  // Local records a significant emotion change (flushes immediately); Render must see it without restart
+  await localDeviceSvc.recordHeartbeat({
+    deviceId: 'CHITTI_001',
+    emotion: 'EXCITED',
+    sleeping: false,
+    wifiConnected: true,
+    firmwareVersion: '4.3.0',
+    uptimeSec: 105
+  });
+  const updatedRenderView = await renderDeviceSvc.getDeviceStatus('CHITTI_001');
+  assert.equal(updatedRenderView.online, true);
+  assert.equal(updatedRenderView.heartbeatCount, 2);
+  assert.equal(updatedRenderView.status.emotion, 'EXCITED');
+
+  // If Supabase stops receiving heartbeats beyond offlineThresholdMs, fresh read marks offline accurately
+  const expiredRecord = await renderStorage.getDevice('CHITTI_001', { refresh: true });
+  assert.equal(expiredRecord.heartbeatCount, 2);
+  const olderMs = Date.now() - 15000;
+  await stubClient.from('chitti_devices').upsert({
+    device_id: 'CHITTI_001',
+    first_seen_at: expiredRecord.firstSeenAt,
+    last_seen_at: new Date(olderMs).toISOString(),
+    last_seen_ms: olderMs,
+    heartbeat_count: 2,
+    status: expiredRecord.status,
+    updated_at: new Date(olderMs).toISOString()
+  });
+  const offlineView = await renderDeviceSvc.getDeviceStatus('CHITTI_001');
+  assert.equal(offlineView.online, false);
+  assert.ok(offlineView.statusAgeMs >= 14000);
+});
+
+test('Stage 5 cross-instance cache sync: TTL expiration, coalesced reads, commands, schedules & settings', async () => {
+  const stubClient = createInMemorySupabaseStub();
+  const logger = { info() {}, warn() {}, error() {}, debug() {} };
+  let nowMs = 1000000;
+
+  const instanceA = new SupabaseStorageService({
+    url: 'https://example.supabase.co',
+    serviceRoleKey: 'stub-key',
+    logger,
+    client: stubClient,
+    cacheTtls: { deviceMs: 1000, commandMs: 1000, scheduleMs: 5000, settingsMs: 5000 },
+    nowFn: () => nowMs
+  });
+  const instanceB = new SupabaseStorageService({
+    url: 'https://example.supabase.co',
+    serviceRoleKey: 'stub-key',
+    logger,
+    client: stubClient,
+    cacheTtls: { deviceMs: 1000, commandMs: 1000, scheduleMs: 5000, settingsMs: 5000 },
+    nowFn: () => nowMs
+  });
+
+  // Prime instanceB caches when empty
+  assert.deepEqual(await instanceB.getDeviceCommands('CHITTI_001'), []);
+  assert.deepEqual(await instanceB.getEvents('CHITTI_001'), []);
+  assert.deepEqual(await instanceB.getReminders('CHITTI_001'), []);
+  assert.equal(await instanceB.getSettings('CHITTI_001'), null);
+
+  // Instance A (Render) queues a command, creates an event/reminder, and updates settings
+  const cmdSvcA = createCommandService({ storage: instanceA, config: { maxCommandHistory: 100 }, logger });
+  const cmdSvcB = createCommandService({ storage: instanceB, config: { maxCommandHistory: 100 }, logger });
+
+  const createdCmd = await cmdSvcA.createCommand({
+    deviceId: 'CHITTI_001',
+    type: 'EMOTION',
+    payload: { emotion: 'CURIOUS', durationMs: 3000, priority: 2 }
+  });
+
+  const evtId = '44444444-4444-4444-8444-444444444444';
+  await instanceA.mutateEvents('CHITTI_001', (list) => {
+    list.push({
+      id: evtId,
+      deviceId: 'CHITTI_001',
+      title: 'Render Event',
+      type: 'PERSONAL',
+      date: '2026-12-25',
+      time: '12:00',
+      repeat: 'NONE',
+      reminderEnabled: false,
+      reminderMinutesBefore: 0,
+      createdAt: '2026-12-17T00:00:00.000Z',
+      updatedAt: '2026-12-17T00:00:00.000Z'
+    });
+    return { nextList: list, result: list[0] };
+  });
+
+  await instanceA.upsertSettings('CHITTI_001', () => ({ timezone: 'Asia/Kolkata', proactiveEnabled: false }));
+
+  // Within TTL (< 1000ms), instanceB serves cached [] without hitting Supabase again
+  stubClient.resetCounts();
+  nowMs += 400;
+  assert.equal((await cmdSvcB.getPendingCommands('CHITTI_001', { markDelivered: true })).length, 0);
+  assert.equal(stubClient.getSelectCount('chitti_commands'), 0);
+
+  // Once command TTL expires (>= 1000ms), concurrent reads coalesce to 1 SELECT and instanceB delivers command
+  nowMs += 700;
+  stubClient.resetCounts();
+  const [bPending, bRecent] = await Promise.all([
+    cmdSvcB.getPendingCommands('CHITTI_001', { markDelivered: false }),
+    cmdSvcB.getRecentCommands('CHITTI_001', 10)
+  ]);
+  assert.equal(stubClient.getSelectCount('chitti_commands'), 1);
+  assert.equal(bPending.length, 1);
+  assert.equal(bRecent[0].id, createdCmd.id);
+
+  // Instance B delivers & ACKs; Instance A immediately observes ACK via explicit { refresh: true }
+  await cmdSvcB.getPendingCommands('CHITTI_001', { markDelivered: true, refresh: true });
+  await cmdSvcB.acknowledgeCommands('CHITTI_001', [createdCmd.id]);
+  const seenOnA = await cmdSvcA.getCommandById('CHITTI_001', createdCmd.id, { refresh: true });
+  assert.equal(seenOnA.status, 'ACKNOWLEDGED');
+
+  // Schedule & settings TTLs (< 5000ms stay cached; >= 5000ms refresh cleanly)
+  assert.equal((await instanceB.getEvents('CHITTI_001')).length, 0);
+  nowMs += 5000;
+  assert.equal((await instanceB.getEvents('CHITTI_001')).length, 1);
+  assert.equal((await instanceB.getSettings('CHITTI_001')).proactiveEnabled, false);
+});
+
+test('Stage 5 stale-write protection & transient DB read failure fallback', async () => {
+  const stubClient = createInMemorySupabaseStub();
+  const warnings = [];
+  const logger = {
+    info() {},
+    warn(msg, meta) { warnings.push({ msg, meta }); },
+    error() {},
+    debug() {}
+  };
+  let nowMs = 2000000;
+
+  const instanceA = new SupabaseStorageService({
+    url: 'https://example.supabase.co',
+    serviceRoleKey: 'stub-key',
+    logger,
+    client: stubClient,
+    cacheTtls: { deviceMs: 1000, commandMs: 1000, scheduleMs: 5000, settingsMs: 5000 },
+    nowFn: () => nowMs
+  });
+  const instanceB = new SupabaseStorageService({
+    url: 'https://example.supabase.co',
+    serviceRoleKey: 'stub-key',
+    logger,
+    client: stubClient,
+    cacheTtls: { deviceMs: 1000, commandMs: 1000, scheduleMs: 5000, settingsMs: 5000 },
+    nowFn: () => nowMs
+  });
+
+  // Prime both instances with cmd1 + device heartbeat #1 + setting v1
+  const cmdSvcA = createCommandService({ storage: instanceA, config: { maxCommandHistory: 100 }, logger });
+  const cmdSvcB = createCommandService({ storage: instanceB, config: { maxCommandHistory: 100 }, logger });
+  await cmdSvcA.createCommand({ deviceId: 'CHITTI_001', type: 'WAKE', payload: {} });
+  await cmdSvcB.getRecentCommands('CHITTI_001'); // caches [cmd1] on B
+  await instanceA.upsertSettings('CHITTI_001', () => ({ a: 1, shared: 'fromA' }));
+  await instanceB.getSettings('CHITTI_001'); // caches settings on B
+  await instanceA.upsertDevice('CHITTI_001', () => ({
+    deviceId: 'CHITTI_001',
+    firstSeenAt: '2026-12-17T00:00:00.000Z',
+    lastSeenAt: '2026-12-17T00:00:01.000Z',
+    lastSeenMs: 2000001,
+    heartbeatCount: 1,
+    status: { emotion: 'NEUTRAL', sleeping: false }
+  }));
+  await instanceB.getDevice('CHITTI_001'); // caches heartbeatCount 1 on B
+
+  // Advance A ahead of B's stale cache
+  const cmd2 = await cmdSvcA.createCommand({ deviceId: 'CHITTI_001', type: 'SLEEP', payload: {} });
+  await instanceA.upsertSettings('CHITTI_001', (cur) => ({ ...cur, fromAOnly: true }));
+  await instanceA.upsertDevice('CHITTI_001', (cur) => ({
+    ...cur,
+    lastSeenAt: '2026-12-17T00:00:20.000Z',
+    lastSeenMs: 2020000,
+    heartbeatCount: 10,
+    status: { emotion: 'HAPPY', sleeping: false }
+  }));
+
+  // B mutates within its stale cache window -> must refresh remote state before mutating (no clobbering A)
+  const cmd3 = await cmdSvcB.createCommand({ deviceId: 'CHITTI_001', type: 'PAGE', payload: { page: 'CLOCK' } });
+  const allCmds = await instanceA.getDeviceCommands('CHITTI_001', { refresh: true });
+  assert.equal(allCmds.length, 3);
+  assert.ok(allCmds.some((c) => c.id === cmd2.id));
+  assert.ok(allCmds.some((c) => c.id === cmd3.id));
+
+  await instanceB.upsertSettings('CHITTI_001', (cur) => ({ ...cur, fromBOnly: true }));
+  const mergedSettings = await instanceA.getSettings('CHITTI_001', { refresh: true });
+  assert.equal(mergedSettings.fromAOnly, true);
+  assert.equal(mergedSettings.fromBOnly, true);
+
+  await instanceB.upsertDevice('CHITTI_001', (cur) => ({
+    ...cur,
+    lastSeenAt: '2026-12-17T00:00:25.000Z',
+    lastSeenMs: 2025000,
+    heartbeatCount: (cur?.heartbeatCount || 0) + 1,
+    status: { ...(cur?.status || {}), emotion: 'LOVE' }
+  }));
+  const freshDev = await instanceA.getDevice('CHITTI_001', { refresh: true });
+  assert.equal(freshDev.heartbeatCount, 11);
+
+  // DB failure fallback: expired non-mutating read falls back to cached value + logs warning
+  nowMs += 2000;
+  stubClient.failNextSelect('chitti_devices');
+  const fallbackDev = await instanceB.getDevice('CHITTI_001');
+  assert.equal(fallbackDev.heartbeatCount, 11);
+  assert.ok(warnings.some((w) => w.meta?.bucket === 'devices'));
+
+  // Mutation pre-read failure must throw (never overwrite DB with stale cache)
+  stubClient.failNextSelect('chitti_commands');
+  await assert.rejects(() => cmdSvcB.createCommand({
+    deviceId: 'CHITTI_001',
+    type: 'WAKE',
+    payload: {}
+  }), /Simulated transient SELECT failure/);
+
+  // Cold-cache read failure (no cached fallback) must throw
+  const coldInstance = new SupabaseStorageService({
+    url: 'https://example.supabase.co',
+    serviceRoleKey: 'stub-key',
+    logger,
+    client: stubClient
+  });
+  stubClient.failNextSelect('chitti_devices');
+  await assert.rejects(() => coldInstance.getDevice('CHITTI_001'), /Simulated transient SELECT failure/);
 });
