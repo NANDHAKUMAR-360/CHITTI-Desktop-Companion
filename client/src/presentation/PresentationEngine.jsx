@@ -9,6 +9,8 @@ import Slide04Hardware from './slides/Slide04Hardware';
 import Slide05Working from './slides/Slide05Working';
 import Slide06Applications from './slides/Slide06Applications';
 import Slide07Architecture from './slides/Slide07Architecture';
+import Slide08Dashboard from './slides/Slide08Dashboard';
+import Slide09Testing from './slides/Slide09Testing';
 import Slide08Future from './slides/Slide08Future';
 import './styles/presentation.css';
 
@@ -20,6 +22,8 @@ const SLIDE_COMPONENTS = [
   Slide05Working,
   Slide06Applications,
   Slide07Architecture,
+  Slide08Dashboard,
+  Slide09Testing,
   Slide08Future
 ];
 

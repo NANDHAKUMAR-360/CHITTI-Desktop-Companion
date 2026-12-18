@@ -1,100 +1,168 @@
-import { BookOpen, Clock, CloudSun, Droplets, Hand, HeartHandshake, Moon, Sparkles } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { AlertTriangle, Bell, Bot, Languages, Mic, Sparkles, Volume2, Zap } from 'lucide-react';
 import PresentationRobotEyes from '../components/PresentationRobotEyes';
 
-const USE_CASES = [
-  { icon: BookOpen, text: 'A playful companion on a student study desk' },
-  { icon: Clock, text: 'A visual desk clock and live weather assistant' },
-  { icon: Droplets, text: 'A friendly reminder for simple daily habits' },
-  { icon: Sparkles, text: 'An interactive learning project for students' },
-  { icon: Hand, text: 'A customizable desktop gadget with web control' },
-  { icon: Sparkles, text: 'A physical body ready for future voice-based AI' }
+const AI_MODULES = [
+  {
+    icon: Bot,
+    title: 'Gemini 2.5 Flash SDK',
+    desc: 'Structured JSON responses via @google/genai, 50-session conversation memory, timeouts & IP rate limiting.'
+  },
+  {
+    icon: Languages,
+    title: 'English, Tamil & Tanglish',
+    desc: 'Structured pattern registry detects English, Tamil, Tanglish, and mixed queries and replies naturally.'
+  },
+  {
+    icon: Sparkles,
+    title: 'Live Context Engine',
+    desc: 'Injects IST time, Open-Meteo weather, sleep/water telemetry, and today/tomorrow calendar events per turn.'
+  },
+  {
+    icon: Zap,
+    title: 'Priority Action Planner',
+    desc: 'Executes explicit WAKE/SLEEP/EMOTION/PAGE commands (Priority 1–3) & contextual moods (Priority 4) with cooldowns.'
+  },
+  {
+    icon: Mic,
+    title: 'Browser Voice I/O',
+    desc: 'Web SpeechRecognition + MediaRecorder POST /api/ai/transcribe audio fallback + browser speechSynthesis TTS.'
+  },
+  {
+    icon: Bell,
+    title: 'Proactive Check-Ins',
+    desc: 'IST morning/afternoon/evening/night greetings, inactivity nudges, daily caps & wraparound quiet hours.'
+  }
 ];
 
-const EXAMPLES = [
-  { title: 'Study Desk', text: 'A student sits at a study desk. CHITTI displays its animated eyes and local time.' },
-  { title: 'Quick Tap', text: 'A user taps CHITTI. Its expression changes based on the programmed touch action.' },
-  { title: 'Night Mode', text: 'Late at night, CHITTI switches into sleepy mode and dims the screen.' },
-  { title: 'Water Habit', text: 'A gentle water drinking reminder appears to encourage a healthy daily habit.' }
+const DEMO_SCENARIOS = [
+  {
+    id: 'tanglish',
+    prompt: '"Dei CHITTI, wakeup da! Enna time?"',
+    lang: 'TANGLISH',
+    action: 'WAKE + PAGE: CLOCK (Priority 1)',
+    emotion: 'HAPPY',
+    reply: '"Eyes open! Ippo time 09:30 AM IST — ready to help!"'
+  },
+  {
+    id: 'tamil',
+    prompt: '"Konjam santhoshama sirichitu iru!"',
+    lang: 'TAMIL / TANGLISH',
+    action: 'EMOTION: HAPPY (Priority 3)',
+    emotion: 'EXCITED',
+    reply: '"Nichayama! Always bright and happy with you!"'
+  },
+  {
+    id: 'comfort',
+    prompt: '"Tired after studying late tonight"',
+    lang: 'ENGLISH',
+    action: 'MOOD: CARING (emotionEngine cooldown)',
+    emotion: 'LOVE',
+    reply: '"Take a quick water break—you have covered good ground today!"'
+  }
 ];
 
 export default function Slide06Applications() {
+  const [scenarioIdx, setScenarioIdx] = useState(0);
+  const active = DEMO_SCENARIOS[scenarioIdx];
+
+  useEffect(() => {
+    const id = setInterval(() => {
+      setScenarioIdx((i) => (i + 1) % DEMO_SCENARIOS.length);
+    }, 4200);
+    return () => clearInterval(id);
+  }, []);
+
   return (
-    <div className="grid grid-cols-1 items-center gap-5 lg:grid-cols-12">
-      <div className="min-w-0 space-y-4 lg:col-span-7">
-        <div>
-          <span className="inline-block rounded-full border border-[#8b9dff]/35 bg-[#8b9dff]/10 px-3 py-1 text-xs font-semibold uppercase tracking-wider text-[#b9c5ff]">
-            06 • Everyday Interaction
-          </span>
-          <h2 className="mt-2 text-2xl font-bold text-white sm:text-4xl">
-            A Friendly Companion for Everyday Life
-          </h2>
-          <p className="mt-1.5 text-xs text-slate-300 sm:text-sm">
-            CHITTI makes everyday desktop technology feel more interactive, approachable, and helpful.
-          </p>
-        </div>
+    <div className="space-y-3.5">
+      <div>
+        <span className="inline-flex items-center gap-1.5 rounded-full border border-[#8b9dff]/35 bg-[#8b9dff]/10 px-3 py-1 text-xs font-semibold uppercase tracking-wider text-[#b9c5ff]">
+          <Bot className="h-3.5 w-3.5" />
+          06 • AI &amp; Intelligent Interaction
+        </span>
+        <h2 className="mt-1.5 text-2xl font-bold text-white sm:text-4xl">
+          Gemini 2.5 Flash &amp; Context-Aware Companion Brain
+        </h2>
+      </div>
 
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-          {USE_CASES.map((u, idx) => {
-            const Icon = u.icon;
-            return (
-              <div
-                key={u.text}
-                className="pres-stagger chitti-glass flex items-center gap-2.5 rounded-2xl p-2.5"
-                style={{ animationDelay: `${idx * 75}ms` }}
-              >
-                <Icon className="h-4 w-4 shrink-0 text-[#8b9dff]" />
-                <span className="min-w-0 text-xs font-medium text-slate-100 break-words">{u.text}</span>
-              </div>
-            );
-          })}
-        </div>
-
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-          {EXAMPLES.map((ex) => (
-            <div key={ex.title} className="rounded-2xl border border-slate-800/90 bg-[#070c1b] p-3">
-              <div className="text-xs font-bold text-[#a8b6ff]">{ex.title}</div>
-              <p className="mt-0.5 text-[11px] leading-relaxed text-slate-300">{ex.text}</p>
-            </div>
-          ))}
-        </div>
-
-        <div className="rounded-2xl border border-slate-800 bg-[#080e1f] p-3 text-xs text-slate-300">
-          <div className="flex items-start gap-2">
-            <HeartHandshake className="mt-0.5 h-4 w-4 shrink-0 text-[#8b9dff]" />
-            <span>
-              CHITTI is built to make technology feel friendlier on your desk — it does not replace human relationships, healthcare, or professional assistance.
+      {/* Interactive Multilingual AI -> OLED Action Pipeline */}
+      <div className="grid grid-cols-1 items-center gap-4 lg:grid-cols-12">
+        <div className="chitti-glass rounded-3xl p-4 lg:col-span-8">
+          <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-bold uppercase tracking-wider text-[#a8b6ff]">
+              Live Intent-to-Hardware Pipeline
             </span>
+            <div className="flex flex-wrap gap-1.5">
+              {DEMO_SCENARIOS.map((sc, idx) => (
+                <button
+                  key={sc.id}
+                  type="button"
+                  onClick={() => setScenarioIdx(idx)}
+                  className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition ${
+                    scenarioIdx === idx
+                      ? 'border-[#8b9dff] bg-[#16234a] text-white'
+                      : 'border-slate-800 bg-[#070c1b] text-slate-400 hover:text-white'
+                  }`}
+                >
+                  {sc.lang}
+                </button>
+              ))}
+            </div>
           </div>
+
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+            <div className="rounded-2xl border border-slate-800 bg-[#070c1b] p-3">
+              <div className="font-mono text-[10px] uppercase text-[#8b9dff]">1. User Prompt</div>
+              <div className="mt-1 text-xs font-semibold text-white">{active.prompt}</div>
+              <div className="mt-1 text-[10px] text-slate-400">Detected: {active.lang}</div>
+            </div>
+            <div className="pres-node-active rounded-2xl border border-[#8b9dff]/40 bg-[#0b132b] p-3">
+              <div className="font-mono text-[10px] uppercase text-sky-300">2. Gemini + Planner</div>
+              <div className="mt-1 text-xs font-semibold text-sky-200">{active.action}</div>
+              <div className="mt-1 text-[10px] text-slate-300">12s per-emotion cooldown</div>
+            </div>
+            <div className="rounded-2xl border border-emerald-500/30 bg-emerald-500/8 p-3">
+              <div className="font-mono text-[10px] uppercase text-emerald-300">3. Chat + OLED Sync</div>
+              <div className="mt-1 text-xs font-medium text-emerald-100">{active.reply}</div>
+            </div>
+          </div>
+        </div>
+
+        <div className="chitti-glass flex flex-col items-center rounded-3xl p-4 lg:col-span-4">
+          <div className="mb-1.5 flex items-center gap-1.5 text-[11px] font-semibold text-[#b9c5ff]">
+            <Volume2 className="h-3.5 w-3.5 text-[#8b9dff]" />
+            <span>AI Dispatched: {active.emotion}</span>
+          </div>
+          <PresentationRobotEyes emotion={active.emotion} className="w-full max-w-[235px]" />
         </div>
       </div>
 
-      {/* Animated Desk Environment */}
-      <div className="chitti-glass flex flex-col items-center rounded-3xl p-5 sm:p-6 lg:col-span-5">
-        <div className="mb-3 flex w-full items-center justify-between text-xs text-slate-400">
-          <span className="inline-flex items-center gap-1.5 text-sky-300">
-            <Droplets className="h-3.5 w-3.5" /> Drink Water
-          </span>
-          <span className="inline-flex items-center gap-1.5 text-amber-300">
-            <CloudSun className="h-3.5 w-3.5" /> Weather Ready
-          </span>
-          <span className="inline-flex items-center gap-1.5 text-[#b9c5ff]">
-            <Moon className="h-3.5 w-3.5" /> Night Sleep
-          </span>
-        </div>
+      {/* 6 AI & Voice Capabilities */}
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+        {AI_MODULES.map((mod, idx) => {
+          const Icon = mod.icon;
+          return (
+            <div
+              key={mod.title}
+              className="pres-blur-in pres-card-hover chitti-glass rounded-2xl p-3"
+              style={{ animationDelay: `${idx * 70}ms` }}
+            >
+              <div className="flex items-center gap-2 text-xs font-bold text-[#b9c5ff]">
+                <Icon className="h-4 w-4 shrink-0 text-[#8b9dff]" />
+                <span>{mod.title}</span>
+              </div>
+              <p className="mt-1 text-[11px] leading-snug text-slate-300">{mod.desc}</p>
+            </div>
+          );
+        })}
+      </div>
 
-        <div className="pres-float w-full max-w-[300px]">
-          <PresentationRobotEyes emotion="LOVE" />
-        </div>
-
-        <div className="mt-4 w-full border-t-2 border-[#8b9dff]/30 pt-3">
-          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
-            <span className="rounded-lg border border-slate-800 bg-[#060a15] px-2.5 py-1">Study Desk</span>
-            <span className="rounded-lg border border-slate-800 bg-[#060a15] px-2.5 py-1 text-[#b9c5ff]">
-              &ldquo;Drink water!&rdquo;
-            </span>
-            <span className="rounded-lg border border-slate-800 bg-[#060a15] px-2.5 py-1">Synced Clock</span>
-          </div>
-        </div>
+      {/* Hardware vs Browser Voice Distinction */}
+      <div className="flex items-start gap-2.5 rounded-2xl border border-amber-400/35 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-100">
+        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
+        <span>
+          <strong>Voice Hardware Distinction:</strong> Voice input (Web Speech API / Gemini transcription fallback) and spoken replies (Web Speech Synthesis) run through the user&rsquo;s <strong>phone or PC browser</strong>. Onboard ESP32-S3 microphone and speaker hardware are <strong>not currently implemented</strong> in firmware v4.3.0.
+        </span>
       </div>
     </div>
   );

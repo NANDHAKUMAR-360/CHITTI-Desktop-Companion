@@ -128,32 +128,31 @@ export const SLIDES_META = [
     subtitle: 'The Desktop Companion with AI',
     notes: [
       'Hello everyone! We are Team 2.0 from II Year CSE B, presenting CHITTI – The Desktop Companion with AI.',
-      'CHITTI is an interactive physical desk companion built on a Seeed XIAO ESP32-S3 main controller and a 1.3-inch OLED screen.',
-      'Today, CHITTI already supports 11 animated eye expressions, touch and motion responses, local clock, weather, and web control. Voice and Gemini AI chat are planned for upcoming stages.'
+      'CHITTI is an interactive desktop companion built around a Seeed Studio XIAO ESP32-S3, a 1.3-inch SH1106 OLED screen, motion/touch sensors, Gemini 2.5 Flash AI, and cloud web synchronization.'
     ]
   },
   {
     id: 2,
-    slug: 'problem',
-    shortTitle: 'The Problem',
-    title: 'Why Do We Need a Companion Like CHITTI?',
-    subtitle: 'Ordinary desk gadgets show static text and never respond to you',
+    slug: 'problem-statement',
+    shortTitle: 'Problem Statement',
+    title: 'Why Traditional Desktop Gadgets Fall Short',
+    subtitle: 'Static displays lack emotional presence, physical awareness, and intelligent context',
     notes: [
-      'Most desk clocks only display numbers and ignore the person sitting beside them.',
-      'Studying or working alone for long hours can feel repetitive, and simple habits like drinking water are easy to forget.',
-      'CHITTI transforms a plain static clock into a responsive, friendly desktop companion.'
+      'Ordinary desk clocks and alarms show passive numbers and never react when touched, tilted, or moved.',
+      'Without expressive visual feedback or contextual intelligence, standalone desk tools fail to assist users naturally with daily routines like hydration, schedules, or conversational support.',
+      'This motivates CHITTI: bridging physical microcontroller feedback with Gemini AI and live web connectivity.'
     ]
   },
   {
     id: 3,
-    slug: 'meet-chitti',
-    shortTitle: 'Meet CHITTI',
-    title: 'Meet CHITTI – More Than a Desk Gadget',
-    subtitle: '11 programmed eye expressions you can preview right on this slide',
+    slug: 'proposed-solution',
+    shortTitle: 'Proposed Solution',
+    title: 'Proposed Solution: CHITTI Desktop Companion',
+    subtitle: 'Embedded OLED expressions, Gemini AI intelligence, and synchronized web controls',
     notes: [
-      'Click any of the 11 expressions on this slide to see CHITTI’s OLED eyes morph smoothly.',
-      'Important distinction: these 11 expressions are programmed visual responses to sensors and commands—not genuine human emotions.',
-      'In future stages, Gemini AI will connect with these expressions during natural conversations.'
+      'Click any of the 11 emotions to preview CHITTI’s live SH1106 eye interpolation and particles.',
+      'CHITTI combines three integrated pillars: ESP32-S3 hardware on the desk, Gemini 2.5 Flash AI in the backend, and a synchronized React web dashboard.',
+      'Note honestly: the 11 expressions are programmed visual responses driven by sensors, dashboard controls, and AI intent—not genuine human feelings.'
     ]
   },
   {
@@ -163,53 +162,76 @@ export const SLIDES_META = [
     title: 'Inside CHITTI – The Technology That Brings It to Life',
     subtitle: 'Verified hardware built around the Seeed XIAO ESP32-S3',
     notes: [
-      'The Seeed XIAO ESP32-S3 acts as the main controller powered by USB.',
-      'Both the 1.3-inch SH1106 OLED screen and the MPU6050 motion sensor share the display and sensor connection.',
-      'The capacitive touch sensor connects to pin D10. Optional battery monitoring on D9 and D7 is prepared in the program but currently disabled.'
+      'The Seeed XIAO ESP32-S3 serves as the main controller powered over USB-C (5V regulated to 3.3V).',
+      'Both the 1.3-inch SH1106 OLED (0x3C) and the MPU6050 motion sensor (0x68) share the I2C bus on pins D4 (SDA) and D5 (SCL) at 400 kHz.',
+      'The capacitive touch sensor connects to pin D10. Optional Li-Po battery monitoring on D9 and D7 is prepared in firmware but currently disabled.'
     ]
   },
   {
     id: 5,
-    slug: 'daily-life',
-    shortTitle: 'Daily Life',
-    title: 'How CHITTI Adapts to Your Daily Life',
-    subtitle: 'A day-in-the-life timeline from morning wake-up to night sleep',
+    slug: 'firmware-working',
+    shortTitle: 'Firmware & Working',
+    title: 'Firmware v4.3.0 & Dual-Core Working',
+    subtitle: 'FreeRTOS task isolation, 7 OLED pages, multi-tap touch gestures, and IMU physics',
     notes: [
-      'Select Morning, Daytime, Interaction, Movement, or Night to walk through a full day with CHITTI.',
-      'Every touch tap, motion shake, water reminder, and night sleep rule shown here comes directly from CHITTI’s running program.'
+      'Firmware v4.3.0 separates Core 0 (weatherTask for Open-Meteo HTTPS and LAN HTTP /api/device/sync polling) from Core 1 (15 ms touch/IMU sampling, 7 OLED pages, and 11 smooth eye animations) using mutex-protected snapshots and FreeRTOS queues.',
+      'Touch D10 supports 1–5 taps plus 0.8s Love petting and 7s Angry hold; MPU6050 triggers jolt, tilt, 2s Dizzy, and 5s Angry; NTP keeps IST time for :30 water reminders and 11 PM–6 AM night sleep.'
     ]
   },
   {
     id: 6,
-    slug: 'applications',
-    shortTitle: 'Everyday Life',
-    title: 'A Friendly Companion for Everyday Life',
-    subtitle: 'Real-world examples on a student or work desk',
+    slug: 'ai-interaction',
+    shortTitle: 'AI & Voice',
+    title: 'Gemini 2.5 Flash & Intelligent Interaction',
+    subtitle: 'Multilingual English, Tamil & Tanglish NLU, action planning, and browser voice I/O',
     notes: [
-      'CHITTI works as a study desk companion, visual clock and weather display, and water/event reminder.',
-      'It makes everyday hardware approachable and engaging, without claiming to replace human relationships or professional healthcare.'
+      'CHITTI uses Gemini 2.5 Flash via the official @google/genai SDK on the Node.js backend, returning strict JSON with detected language, reply text, emotion, mood hint, and physical action intent.',
+      'Natural-language requests like "Wake up" or "Be happy" execute real ESP32 commands via actionPlanner and emotionEngine with cooldown protection.',
+      'Important transparency: voice input (Web Speech API + MediaRecorder Gemini fallback) and TTS speech run in the browser/mobile interface; onboard ESP32 microphone and speaker hardware are not implemented yet.'
     ]
   },
   {
     id: 7,
-    slug: 'software',
-    shortTitle: 'How Software Works',
-    title: 'The Technology Behind CHITTI',
-    subtitle: 'Simple end-to-end communication from website to OLED screen',
+    slug: 'software-architecture',
+    shortTitle: 'System Architecture',
+    title: 'Software Stack, Cloud Deployment & Hybrid Sync',
+    subtitle: 'Vercel + Render + Supabase PostgreSQL paired with a local LAN ESP32 HTTP bridge',
     notes: [
-      'When you pick an expression on the website, the server saves the command in a queue and delivers it when CHITTI connects, then CHITTI confirms back.',
-      'Today, the server, website, and local storage are tested and working. Connecting the physical ESP32-S3 and activating online Supabase storage are the next integration steps.'
+      'The cloud web stack runs React 19 + Vite 6 + Tailwind CSS 4 on Vercel, talking over HTTPS to Node.js + Express on Render and Supabase PostgreSQL (6 RLS-protected tables with cross-instance TTL cache sync).',
+      'Important distinction: Firmware v4.3.0 uses WiFiClient over plain HTTP to a local Windows Node.js backend on port 5000 on the same LAN. Direct ESP32-to-Render HTTPS is not implemented yet; both backends share Supabase.'
     ]
   },
   {
     id: 8,
-    slug: 'future',
-    shortTitle: 'Future & Conclusion',
-    title: 'The Future of CHITTI',
-    subtitle: 'Moving toward a voice-enabled, AI-powered desktop companion',
+    slug: 'dashboard-features',
+    shortTitle: 'Dashboard Features',
+    title: 'CHITTI Web Dashboard & Control Center',
+    subtitle: 'Monitoring, live OLED mirroring, AI chat, calendar scheduling, and wiring inspection',
     notes: [
-      'Next steps include full hardware confirmation testing, online calendar sync, Gemini AI chat, and mobile microphone plus Bluetooth speaker voice output.',
-      'Thank you for your time! Team 2.0 from II Year CSE B is ready for your questions.'
+      'The web app provides Home, Display Studio, Device Monitor, Calendar & Reminders, AI Chat, Hardware & Wiring, Project Overview, Settings, plus this Presentation.',
+      'All controls track real PENDING -> DELIVERED -> ACKNOWLEDGED hardware states and enforce capability checks cleanly.'
+    ]
+  },
+  {
+    id: 9,
+    slug: 'testing-limitations',
+    shortTitle: 'Testing & Limitations',
+    title: 'Verified Results & Honest Engineering Scope',
+    subtitle: 'Automated tests, build verification, live hardware validation, and current limitations',
+    notes: [
+      'All 32/32 automated backend tests pass (protocol, auth, Gemini, multilingual routing, proactive scheduler, Stage 4.3 concurrency, and Supabase cross-instance cache sync), and the Vite production build passes cleanly.',
+      'We disclose four honest limitations: no direct ESP32-to-Render HTTPS yet, no onboard ESP32 mic/speaker yet, Companion Memories migration 004 prepared but unactivated, and no frontend unit-test runner configured.'
+    ]
+  },
+  {
+    id: 10,
+    slug: 'conclusion-future',
+    shortTitle: 'Conclusion & Future',
+    title: 'Conclusion & Future Scope',
+    subtitle: 'Combining embedded systems, conversational AI, cloud persistence, and expressive UI',
+    notes: [
+      'CHITTI demonstrates how embedded microcontrollers, Gemini AI, cloud databases, and responsive web engineering come together in an expressive desktop companion.',
+      'Future upgrades focus on direct HTTPS on ESP32, onboard I2S microphone/speaker hardware, activating companion memory migration 004, and deeper personalization. Thank you! Team 2.0 is ready for questions.'
     ]
   }
 ];
