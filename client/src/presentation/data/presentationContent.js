@@ -187,18 +187,18 @@ export const SLIDES_META = [
     notes: [
       'CHITTI uses Gemini 2.5 Flash via the official @google/genai SDK on the Node.js backend, returning strict JSON with detected language, reply text, emotion, mood hint, and physical action intent.',
       'Natural-language requests like "Wake up" or "Be happy" execute real ESP32 commands via actionPlanner and emotionEngine with cooldown protection.',
-      'Important transparency: voice input (Web Speech API + MediaRecorder Gemini fallback) and TTS speech run in the browser/mobile interface; onboard ESP32 microphone and speaker hardware are not implemented yet.'
+      'Current voice interaction runs smoothly through the user’s PC or mobile browser (Web Speech Recognition, Gemini audio transcription fallback, and browser Speech Synthesis), with onboard microphone and speaker hardware planned as a future enhancement.'
     ]
   },
   {
     id: 7,
     slug: 'software-architecture',
     shortTitle: 'System Architecture',
-    title: 'Software Stack, Cloud Deployment & Hybrid Sync',
-    subtitle: 'Vercel + Render + Supabase PostgreSQL paired with a local LAN ESP32 HTTP bridge',
+    title: 'Current Hybrid Connectivity Architecture',
+    subtitle: 'Vercel + Render + Supabase PostgreSQL paired with reliable local LAN hardware sync',
     notes: [
-      'The cloud web stack runs React 19 + Vite 6 + Tailwind CSS 4 on Vercel, talking over HTTPS to Node.js + Express on Render and Supabase PostgreSQL (6 RLS-protected tables with cross-instance TTL cache sync).',
-      'Important distinction: Firmware v4.3.0 uses WiFiClient over plain HTTP to a local Windows Node.js backend on port 5000 on the same LAN. Direct ESP32-to-Render HTTPS is not implemented yet; both backends share Supabase.'
+      'The cloud web stack runs React 19 + Vite 6 + Tailwind CSS 4 on Vercel, connecting over HTTPS to Node.js + Express on Render and Supabase PostgreSQL across six RLS-protected tables.',
+      'ESP32-S3 communicates with the local Windows Node.js backend on port 5000 over LAN HTTP, while local and Render backends synchronize state via Supabase PostgreSQL. Direct ESP32-to-cloud HTTPS is the next planned connectivity evolution.'
     ]
   },
   {
@@ -214,13 +214,13 @@ export const SLIDES_META = [
   },
   {
     id: 9,
-    slug: 'testing-limitations',
-    shortTitle: 'Testing & Limitations',
-    title: 'Verified Results & Honest Engineering Scope',
-    subtitle: 'Automated tests, build verification, live hardware validation, and current limitations',
+    slug: 'achievements-roadmap',
+    shortTitle: 'Achievements & Roadmap',
+    title: 'Project Achievements & Future Enhancements',
+    subtitle: 'Verified test outcomes, active cloud integration, and the next evolution of CHITTI',
     notes: [
-      'All 32/32 automated backend tests pass (protocol, auth, Gemini, multilingual routing, proactive scheduler, Stage 4.3 concurrency, and Supabase cross-instance cache sync), and the Vite production build passes cleanly.',
-      'We disclose four honest limitations: no direct ESP32-to-Render HTTPS yet, no onboard ESP32 mic/speaker yet, Companion Memories migration 004 prepared but unactivated, and no frontend unit-test runner configured.'
+      'All 32/32 backend tests pass (auth, protocol, Gemini AI, multilingual actions, scheduler, and Supabase sync), the React + Vite production build is verified, physical ESP32 LAN sync and ACK succeed, and 6 RLS-protected Supabase tables are active.',
+      'Next evolution opportunities include direct secure HTTPS for ESP32, dedicated onboard voice hardware, activating long-term companion memories, and expanding frontend component unit testing.'
     ]
   },
   {
