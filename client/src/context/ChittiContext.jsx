@@ -182,7 +182,7 @@ export function ChittiProvider({ children }) {
     });
   }, []);
 
-  const runRefresh = useCallback((isFull) => {
+  const runRefresh = useCallback(({ isFull = false, skipAuthCheck = false } = {}) => {
     const myToken = refreshTokenRef.current + 1;
     refreshTokenRef.current = myToken;
     const entry = { token: myToken, full: isFull, promise: null };
@@ -191,7 +191,12 @@ export function ChittiProvider({ children }) {
     const execPromise = (async () => {
       const reqSeq = actionSeqRef.current;
       try {
-        const needFull = isFull || !authRef.current.checked || !authRef.current.authenticated || (Date.now() - lastHealthAtRef.current) > 15000;
+        const needFull = !skipAuthCheck && (
+          isFull ||
+          !authRef.current.checked ||
+          !authRef.current.authenticated ||
+          (Date.now() - lastHealthAtRef.current) > 15000
+        );
         let isAuthed = authRef.current.authenticated;
 
         if (needFull) {
@@ -201,6 +206,9 @@ export function ChittiProvider({ children }) {
             fetchHealth(probeTimeout),
             fetchAuthSession(probeTimeout)
           ]);
+          if (refreshTokenRef.current !== myToken) {
+            return { superseded: true };
+          }
           lastHealthAtRef.current = Date.now();
           setBackendOnline(true);
           setHealthInfo(health);
@@ -213,7 +221,14 @@ export function ChittiProvider({ children }) {
         }
 
         if (isAuthed) {
-          const dash = await fetchDashboardStatus(DEFAULT_DEVICE_ID, isFull ? 15000 : 10000);
+          const dash = await fetchDashboardStatus(
+            DEFAULT_DEVICE_ID,
+            isFull || skipAuthCheck ? 15000 : 10000,
+            { light: true }
+          );
+          if (refreshTokenRef.current !== myToken) {
+            return { superseded: true };
+          }
           setBackendOnline(true);
           setDevice(dash.device);
           setPendingCount(dash.pendingCount);
@@ -239,6 +254,9 @@ export function ChittiProvider({ children }) {
         }
         return { backendOnline: true, session: { authenticated: isAuthed } };
       } catch (err) {
+        if (refreshTokenRef.current !== myToken) {
+          return { superseded: true };
+        }
         if (err.status === 401) {
           setStoredSessionToken('');
           setBackendOnline(true);
@@ -259,7 +277,11 @@ export function ChittiProvider({ children }) {
     return execPromise;
   }, []);
 
-  const refreshConnection = useCallback(async ({ full = false } = {}) => {
+  const refreshConnection = useCallback(async ({ full = false, skipAuthCheck = false, immediate = false } = {}) => {
+    if (immediate) {
+      return runRefresh({ isFull: Boolean(full), skipAuthCheck: Boolean(skipAuthCheck) });
+    }
+
     if (pendingFullPromiseRef.current) {
       return full ? pendingFullPromiseRef.current : { skippedInFlight: true };
     }
@@ -280,7 +302,7 @@ export function ChittiProvider({ children }) {
             }
             await activeRefreshRef.current.promise.catch(() => {});
           }
-          return await runRefresh(true);
+          return await runRefresh({ isFull: true, skipAuthCheck: Boolean(skipAuthCheck) });
         } finally {
           if (pendingFullPromiseRef.current === queued) {
             pendingFullPromiseRef.current = null;
@@ -291,7 +313,7 @@ export function ChittiProvider({ children }) {
       return queued;
     }
 
-    return runRefresh(Boolean(full));
+    return runRefresh({ isFull: Boolean(full), skipAuthCheck: Boolean(skipAuthCheck) });
   }, [runRefresh]);
 
   useEffect(() => {
@@ -386,7 +408,7 @@ export function ChittiProvider({ children }) {
       } finally {
         inFlight = false;
       }
-      if (attempts >= 35) {
+      if (attempts >= 20) {
         clearInterval(trackedCmdTimer.current);
         trackedCmdTimer.current = null;
         setSyncTracker((prev) => (
@@ -400,7 +422,7 @@ export function ChittiProvider({ children }) {
             : prev
         ));
       }
-    }, 180);
+    }, 480);
   }, [refreshConnection, soundEnabled]);
 
   const dispatchCommand = useCallback(async ({ label, nextPreview, executor, dedupeKey }) => {
@@ -555,8 +577,12 @@ export function ChittiProvider({ children }) {
 
   const unlockDashboard = useCallback(async (passcode) => {
     const res = await loginDashboard(passcode);
-    setAuthState({ checked: true, authRequired: res.authRequired, authenticated: true });
-    await refreshConnection({ full: true });
+    const nextAuth = { checked: true, authRequired: res.authRequired, authenticated: true };
+    authRef.current = nextAuth;
+    lastHealthAtRef.current = Date.now();
+    setBackendOnline(true);
+    setAuthState(nextAuth);
+    await refreshConnection({ full: false, skipAuthCheck: true, immediate: true });
     notify('success', 'Dashboard Unlocked', 'Authenticated session active.');
     return res;
   }, [notify, refreshConnection]);

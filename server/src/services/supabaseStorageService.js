@@ -1,5 +1,6 @@
 const https = require('https');
 const { createClient } = require('@supabase/supabase-js');
+const { measureAsync } = require('../utils/timing');
 
 function rowsEqual(a, b) {
   return JSON.stringify(a) === JSON.stringify(b);
@@ -374,7 +375,7 @@ class SupabaseStorageService {
     if (!reqPromise) {
       const epochAtStart = getWriteEpoch ? getWriteEpoch() : null;
       reqPromise = (async () => {
-        const mapped = await fetchRemote();
+        const mapped = await measureAsync('db_read', fetchRemote);
         const cachedBefore = cacheMap.get(deviceId) || null;
         const epochNow = getWriteEpoch ? getWriteEpoch() : null;
         const invalidatedDuringRead = Boolean(
@@ -505,17 +506,19 @@ class SupabaseStorageService {
           ? candidate
           : updater(structuredClone(effectiveBase));
 
-        const { error } = await this.client
-          .from('chitti_devices')
-          .upsert({
-            device_id: updated.deviceId,
-            first_seen_at: updated.firstSeenAt,
-            last_seen_at: updated.lastSeenAt,
-            last_seen_ms: updated.lastSeenMs,
-            heartbeat_count: updated.heartbeatCount,
-            status: updated.status,
-            updated_at: new Date(nowMs).toISOString()
-          }, { onConflict: 'device_id' });
+        const { error } = await measureAsync('db_write', () =>
+          this.client
+            .from('chitti_devices')
+            .upsert({
+              device_id: updated.deviceId,
+              first_seen_at: updated.firstSeenAt,
+              last_seen_at: updated.lastSeenAt,
+              last_seen_ms: updated.lastSeenMs,
+              heartbeat_count: updated.heartbeatCount,
+              status: updated.status,
+              updated_at: new Date(nowMs).toISOString()
+            }, { onConflict: 'device_id' })
+        );
         if (error) throw new Error(`Supabase upsertDevice error: ${error.message}`);
         this.lastDeviceCloudSyncAt.set(deviceId, nowMs);
         this.dirtyDevices.delete(deviceId);
@@ -550,6 +553,80 @@ class SupabaseStorageService {
     });
   }
 
+  async getDeviceCommandById(deviceId, commandId, { refresh = false } = {}) {
+    const cacheMap = this.cache.commands;
+    const fetchedAt = this.cacheFetchedAt.commands.get(deviceId) || 0;
+    const hasCached = cacheMap.has(deviceId);
+    const isFresh = hasCached && this.ttls.commandMs > 0 && (this.nowFn() - fetchedAt) < this.ttls.commandMs;
+
+    if (!refresh && isFresh) {
+      const list = cacheMap.get(deviceId) || [];
+      const cachedMatch = list.find((c) => c.id === commandId) || null;
+      if (cachedMatch) {
+        return structuredClone(cachedMatch);
+      }
+    }
+
+    const { data, error } = await measureAsync('db_read', () =>
+      this.client
+        .from('chitti_commands')
+        .select('*')
+        .eq('device_id', deviceId)
+        .eq('id', commandId)
+        .maybeSingle()
+    );
+    if (error) throw new Error(`Supabase getDeviceCommandById error: ${error.message}`);
+    if (!data) return null;
+
+    const mapped = this.#mapCommandFromRow(data);
+    if (cacheMap.has(deviceId)) {
+      const list = cacheMap.get(deviceId) || [];
+      const idx = list.findIndex((c) => c.id === commandId);
+      if (idx >= 0) {
+        list[idx] = structuredClone(mapped);
+      }
+    }
+    return mapped;
+  }
+
+  async insertDeviceCommand(deviceId, command, pruneFn = null) {
+    return this.#serialized('commands', async () => {
+      const row = this.#mapCommandToRow(command);
+      const { error } = await measureAsync('db_write', () =>
+        this.client
+          .from('chitti_commands')
+          .insert(row)
+      );
+      if (error) throw new Error(`Supabase insertDeviceCommand error: ${error.message}`);
+
+      const nowMs = this.nowFn();
+      if (this.cache.commands.has(deviceId)) {
+        const currentList = this.cache.commands.get(deviceId) || [];
+        const appended = [...currentList, structuredClone(command)];
+        let nextList = appended;
+        if (pruneFn) {
+          const prevIds = new Set(appended.map((c) => c.id));
+          nextList = pruneFn(appended);
+          const keptIds = new Set(nextList.map((c) => c.id));
+          const prunedIds = [...prevIds].filter((id) => !keptIds.has(id));
+          if (prunedIds.length > 0) {
+            const { error: delErr } = await measureAsync('db_write', () =>
+              this.client
+                .from('chitti_commands')
+                .delete()
+                .in('id', prunedIds)
+            );
+            if (delErr) throw new Error(`Supabase prune commands error: ${delErr.message}`);
+          }
+        }
+        this.cache.commands.set(deviceId, structuredClone(nextList));
+        this.cacheFetchedAt.commands.set(deviceId, nowMs);
+      }
+
+      return structuredClone(command);
+    });
+  }
+
   async mutateDeviceCommands(deviceId, mutator) {
     return this.#serialized('commands', async () => {
       const current = await this.getDeviceCommands(deviceId, {
@@ -567,17 +644,21 @@ class SupabaseStorageService {
       );
 
       if (deletedIds.length > 0) {
-        const { error: delErr } = await this.client
-          .from('chitti_commands')
-          .delete()
-          .in('id', deletedIds);
+        const { error: delErr } = await measureAsync('db_write', () =>
+          this.client
+            .from('chitti_commands')
+            .delete()
+            .in('id', deletedIds)
+        );
         if (delErr) throw new Error(`Supabase delete commands error: ${delErr.message}`);
       }
 
       if (changedRows.length > 0) {
-        const { error: upErr } = await this.client
-          .from('chitti_commands')
-          .upsert(changedRows, { onConflict: 'id' });
+        const { error: upErr } = await measureAsync('db_write', () =>
+          this.client
+            .from('chitti_commands')
+            .upsert(changedRows, { onConflict: 'id' })
+        );
         if (upErr) throw new Error(`Supabase upsert commands error: ${upErr.message}`);
       }
 

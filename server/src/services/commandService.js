@@ -45,13 +45,17 @@ function createCommandService({ storage, config, logger }) {
       deliveryCount: 0
     };
 
-    await storage.mutateDeviceCommands(deviceId, (list) => {
-      list.push(command);
-      return {
-        nextList: pruneHistory(list),
-        result: command
-      };
-    });
+    if (typeof storage.insertDeviceCommand === 'function') {
+      await storage.insertDeviceCommand(deviceId, command, pruneHistory);
+    } else {
+      await storage.mutateDeviceCommands(deviceId, (list) => {
+        list.push(command);
+        return {
+          nextList: pruneHistory(list),
+          result: command
+        };
+      });
+    }
 
     logger.info('Command queued', {
       commandId: command.id,
@@ -163,6 +167,10 @@ function createCommandService({ storage, config, logger }) {
   }
 
   async function getCommandById(deviceId, commandId, { refresh = false } = {}) {
+    if (typeof storage.getDeviceCommandById === 'function') {
+      const found = await storage.getDeviceCommandById(deviceId, commandId, { refresh });
+      return found ? toClientCommand(found) : null;
+    }
     const list = await storage.getDeviceCommands(deviceId, { refresh });
     const found = list.find((c) => c.id === commandId);
     return found ? toClientCommand(found) : null;

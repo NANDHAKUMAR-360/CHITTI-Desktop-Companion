@@ -543,11 +543,7 @@ test('Stage 5 stale-write protection & transient DB read failure fallback', asyn
 
   // Mutation pre-read failure must throw (never overwrite DB with stale cache)
   stubClient.failNextSelect('chitti_commands');
-  await assert.rejects(() => cmdSvcB.createCommand({
-    deviceId: 'CHITTI_001',
-    type: 'WAKE',
-    payload: {}
-  }), /Simulated transient SELECT failure/);
+  await assert.rejects(() => cmdSvcB.acknowledgeCommands('CHITTI_001', [cmd3.id]), /Simulated transient SELECT failure/);
 
   // Cold-cache read failure (no cached fallback) must throw
   const coldInstance = new SupabaseStorageService({

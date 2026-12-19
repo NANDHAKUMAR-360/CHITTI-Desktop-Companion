@@ -139,6 +139,22 @@ class JsonStorageService {
       : [];
   }
 
+  async getDeviceCommandById(deviceId, commandId) {
+    const state = await this.#readState();
+    const list = Array.isArray(state.commands[deviceId]) ? state.commands[deviceId] : [];
+    const found = list.find((c) => c.id === commandId);
+    return found ? structuredClone(found) : null;
+  }
+
+  async insertDeviceCommand(deviceId, command, pruneFn = null) {
+    return this.#withTransaction((state) => {
+      const list = Array.isArray(state.commands[deviceId]) ? [...state.commands[deviceId]] : [];
+      list.push(command);
+      state.commands[deviceId] = pruneFn ? pruneFn(list) : list;
+      return structuredClone(command);
+    });
+  }
+
   async mutateDeviceCommands(deviceId, mutator) {
     return this.#withTransaction((state) => {
       const list = Array.isArray(state.commands[deviceId]) ? [...state.commands[deviceId]] : [];

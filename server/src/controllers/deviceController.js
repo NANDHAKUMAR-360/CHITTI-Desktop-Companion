@@ -69,7 +69,10 @@ function createDeviceController({ deviceService, commandService, scheduleService
         markDelivered: true,
         deviceFormat: true
       });
-      const schedule = await scheduleService.getScheduleSnapshot(deviceId);
+      // Firmware v4.4.0 does not consume scheduleReserved; skip 3-table schedule reads on hot sync unless explicitly requested
+      const schedule = req.query.includeSchedule === '1'
+        ? await scheduleService.getScheduleSnapshot(deviceId)
+        : { enabled: true, syncVersion: 0 };
 
       res.json({
         ok: true,

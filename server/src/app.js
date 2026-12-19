@@ -2,6 +2,7 @@ const express = require('express');
 const cors = require('cors');
 const { loadConfig } = require('./config/config');
 const { createLogger } = require('./utils/logger');
+const { runWithRequestTiming, getRequestTimingSummary, formatServerTimingHeader } = require('./utils/timing');
 const { JsonStorageService } = require('./services/storageService');
 const { SupabaseStorageService } = require('./services/supabaseStorageService');
 const { createDeviceService } = require('./services/deviceService');
@@ -30,7 +31,7 @@ const { createAiRouter } = require('./routes/aiRoutes');
 function createApp(configOverrides = {}) {
   const config = loadConfig(configOverrides);
   const logger = createLogger(config.logLevel);
-  const storage = config.storageBackend === 'supabase'
+  const storage = configOverrides.storage || (config.storageBackend === 'supabase'
     ? new SupabaseStorageService({
         url: config.supabaseUrl,
         serviceRoleKey: config.supabaseServiceRoleKey,
@@ -42,7 +43,7 @@ function createApp(configOverrides = {}) {
           settingsMs: config.supabaseCacheTtlSettingsMs
         }
       })
-    : new JsonStorageService(config.storageFile, logger);
+    : new JsonStorageService(config.storageFile, logger));
 
   const deviceService = createDeviceService({ storage, config, logger });
   const commandService = createCommandService({ storage, config, logger });
@@ -124,17 +125,30 @@ function createApp(configOverrides = {}) {
   });
 
   app.use((req, res, next) => {
-    const startNs = process.hrtime.bigint();
-    res.on('finish', () => {
-      const durationMs = Number(process.hrtime.bigint() - startNs) / 1e6;
-      logger.info('HTTP request', {
-        method: req.method,
-        path: req.originalUrl,
-        status: res.statusCode,
-        durationMs: Number(durationMs.toFixed(2))
+    runWithRequestTiming(() => {
+      const origJson = res.json.bind(res);
+      res.json = (body) => {
+        const summary = getRequestTimingSummary();
+        if (summary && !res.headersSent) {
+          res.setHeader('Server-Timing', formatServerTimingHeader(summary));
+        }
+        return origJson(body);
+      };
+
+      res.on('finish', () => {
+        const summary = getRequestTimingSummary();
+        logger.info('HTTP request', {
+          method: req.method,
+          path: req.originalUrl,
+          status: res.statusCode,
+          durationMs: summary ? summary.totalMs : 0,
+          dbReadMs: summary ? summary.dbReadMs : 0,
+          dbWriteMs: summary ? summary.dbWriteMs : 0,
+          dbOps: summary ? summary.dbOps : 0
+        });
       });
+      next();
     });
-    next();
   });
 
   app.get('/api/health', (_req, res) => {
