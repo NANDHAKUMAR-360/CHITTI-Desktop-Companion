@@ -109,6 +109,9 @@ class SupabaseStorageService {
     };
     this.initialized = false;
     this.lastDeviceCloudSyncAt = new Map();
+    this.dirtyDevices = new Set();
+    this.deviceWriteEpoch = new Map();
+    this.cacheInvalidationEpoch = 0;
     this.inflightReads = new Map();
     this.cache = {
       devices: new Map(),
@@ -146,6 +149,16 @@ class SupabaseStorageService {
     this.cacheFetchedAt.reminderLogs.clear();
     this.cacheFetchedAt.settings.clear();
     this.lastDeviceCloudSyncAt.clear();
+    this.dirtyDevices.clear();
+    this.cacheInvalidationEpoch += 1;
+    this.deviceWriteEpoch.clear();
+  }
+
+  #getDeviceWriteEpoch(deviceId) {
+    return {
+      inv: this.cacheInvalidationEpoch,
+      dev: this.deviceWriteEpoch.get(deviceId) || 0
+    };
   }
 
   async init() {
@@ -341,7 +354,9 @@ class SupabaseStorageService {
     refresh = false,
     throwOnError = false,
     forceRemote = false,
-    fetchRemote
+    fetchRemote,
+    getWriteEpoch = null,
+    reconcileRemote = null
   }) {
     const cacheMap = this.cache[bucket];
     const metaMap = this.cacheFetchedAt[bucket];
@@ -357,11 +372,27 @@ class SupabaseStorageService {
     const inflightKey = `${bucket}:${deviceId}`;
     let reqPromise = forceRemote ? null : this.inflightReads.get(inflightKey);
     if (!reqPromise) {
+      const epochAtStart = getWriteEpoch ? getWriteEpoch() : null;
       reqPromise = (async () => {
         const mapped = await fetchRemote();
-        cacheMap.set(deviceId, mapped ? structuredClone(mapped) : mapped);
-        metaMap.set(deviceId, this.nowFn());
-        return mapped;
+        const cachedBefore = cacheMap.get(deviceId) || null;
+        const epochNow = getWriteEpoch ? getWriteEpoch() : null;
+        const invalidatedDuringRead = Boolean(
+          epochAtStart && epochNow && epochAtStart.inv !== epochNow.inv
+        );
+        const writeOccurredDuringRead = Boolean(
+          epochAtStart &&
+          epochNow &&
+          (invalidatedDuringRead || epochAtStart.dev !== epochNow.dev)
+        );
+        const effective = reconcileRemote
+          ? reconcileRemote(mapped, cachedBefore, { invalidatedDuringRead, writeOccurredDuringRead })
+          : mapped;
+        if (!(invalidatedDuringRead && !cachedBefore && !forceRemote)) {
+          cacheMap.set(deviceId, effective ? structuredClone(effective) : effective);
+          metaMap.set(deviceId, this.nowFn());
+        }
+        return effective;
       })().finally(() => {
         if (!forceRemote && this.inflightReads.get(inflightKey) === reqPromise) {
           this.inflightReads.delete(inflightKey);
@@ -405,6 +436,42 @@ class SupabaseStorageService {
           .maybeSingle();
         if (error) throw new Error(`Supabase getDevice error: ${error.message}`);
         return this.#mapDeviceFromRow(data);
+      },
+      getWriteEpoch: () => this.#getDeviceWriteEpoch(deviceId),
+      reconcileRemote: (remoteRecord, cachedRecord, { writeOccurredDuringRead = false } = {}) => {
+        if (forceRemote) {
+          return remoteRecord;
+        }
+        const remoteStrictlyNewer = Boolean(
+          remoteRecord &&
+          cachedRecord &&
+          (remoteRecord.lastSeenMs > cachedRecord.lastSeenMs ||
+            remoteRecord.heartbeatCount > cachedRecord.heartbeatCount)
+        );
+        if (writeOccurredDuringRead) {
+          if (!cachedRecord) {
+            return remoteRecord;
+          }
+          if (remoteStrictlyNewer) {
+            this.dirtyDevices.delete(deviceId);
+            return remoteRecord;
+          }
+          return cachedRecord;
+        }
+        if (!this.dirtyDevices.has(deviceId) || !cachedRecord) {
+          if (remoteStrictlyNewer) {
+            this.dirtyDevices.delete(deviceId);
+          }
+          return remoteRecord;
+        }
+        if (!remoteRecord) {
+          return cachedRecord;
+        }
+        if (remoteStrictlyNewer) {
+          this.dirtyDevices.delete(deviceId);
+          return remoteRecord;
+        }
+        return cachedRecord;
       }
     });
   }
@@ -451,10 +518,14 @@ class SupabaseStorageService {
           }, { onConflict: 'device_id' });
         if (error) throw new Error(`Supabase upsertDevice error: ${error.message}`);
         this.lastDeviceCloudSyncAt.set(deviceId, nowMs);
+        this.dirtyDevices.delete(deviceId);
+      } else {
+        this.dirtyDevices.add(deviceId);
       }
 
       this.cache.devices.set(deviceId, structuredClone(updated));
       this.cacheFetchedAt.devices.set(deviceId, nowMs);
+      this.deviceWriteEpoch.set(deviceId, (this.deviceWriteEpoch.get(deviceId) || 0) + 1);
       return structuredClone(updated);
     });
   }

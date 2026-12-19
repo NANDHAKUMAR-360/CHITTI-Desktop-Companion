@@ -17,9 +17,9 @@ services:
       - key: DEFAULT_DEVICE_ID
         value: CHITTI_001
       - key: POLLING_INTERVAL_MS
-        value: "350"
+        value: "1200"
       - key: DEVICE_OFFLINE_THRESHOLD_MS
-        value: "10000"
+        value: "15000"
       - key: CORS_ORIGIN
         sync: false
       - key: DEVICE_TOKEN
