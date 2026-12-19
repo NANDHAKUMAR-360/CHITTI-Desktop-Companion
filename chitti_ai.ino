@@ -37,13 +37,17 @@
 #include <freertos/semphr.h>
 #include "secrets.h"
 
-#define FIRMWARE_VERSION "4.3.0"
+#define FIRMWARE_VERSION "4.4.0"
 
 U8G2_SH1106_128X64_NONAME_F_HW_I2C u8g2(U8G2_R0, U8X8_PIN_NONE);
 
 // ---------- EDIT THESE ----------
 const char* WIFI_SSID = CHITTI_WIFI_SSID;
 const char* WIFI_PASS = CHITTI_WIFI_PASS;
+#ifndef CHITTI_BACKEND_USE_TLS
+  #define CHITTI_BACKEND_USE_TLS ((CHITTI_BACKEND_PORT == 443) ? 1 : 0)
+#endif
+static const time_t CHITTI_MIN_VALID_EPOCH = 1700000000L;
 const float LAT = 11.66;          // Salem
 const float LON = 78.15;
 const long  IST_OFFSET = 19800;   // India = UTC + 5:30
@@ -410,6 +414,9 @@ volatile bool wxRequest = false;
 volatile bool wxBusy = false;
 unsigned long lastWxTry = 0;
 unsigned long lastWifiTry = 0;
+unsigned long lastNtpSyncAttemptMs = 0;
+bool wifiWasConnected = false;
+volatile bool ntpResyncNeeded = false;
 
 // battery / charging
 bool charging = false;
@@ -1035,6 +1042,7 @@ static int executedCmdWriteIdx = 0;
 static int executedCmdCount = 0;
 
 static const int PENDING_ACK_CAP = 32;
+static const size_t MAX_ACK_BATCH = 10;
 static char pendingAckIds[PENDING_ACK_CAP][40] = {};
 static int pendingAckCount = 0;
 
@@ -1042,6 +1050,10 @@ static unsigned long backendPollIntervalMs = 350;
 static unsigned long nextBackendSyncMs = 1500;
 static int syncFailStreak = 0;
 static bool lastSyncDispatchedCmd = false;
+
+bool isSystemTimeValidForTls() {
+  return time(nullptr) >= CHITTI_MIN_VALID_EPOCH;
+}
 
 bool wasCmdExecuted(const char* id) {
   if (!id || !id[0]) return false;
@@ -1077,6 +1089,17 @@ void drainAckQueue() {
   while (pendingAckCount < PENDING_ACK_CAP && xQueueReceive(ackCmdQueue, &ack, 0) == pdTRUE) {
     addPendingAckId(ack.id);
   }
+}
+
+void consumePendingAckIds(size_t count) {
+  if (count == 0) return;
+  if ((int)count >= pendingAckCount) {
+    pendingAckCount = 0;
+    return;
+  }
+  int remaining = pendingAckCount - (int)count;
+  memmove(&pendingAckIds[0], &pendingAckIds[count], (size_t)remaining * sizeof(pendingAckIds[0]));
+  pendingAckCount = remaining;
 }
 
 const char* jsonSkipWs(const char* p, const char* end) {
@@ -1205,10 +1228,21 @@ bool jsonExtractBool(const char* valStart, const char* valEnd, bool& out) {
   return false;
 }
 
-void jsonAppendEscaped(char* dst, size_t dstSize, size_t& pos, const char* src) {
+void jsonAppendEscaped(char* dst, size_t dstSize, size_t& pos, const char* src, bool* overflowOut = nullptr) {
   if (!src) return;
-  for (size_t i = 0; src[i] != '\0' && pos + 6 < dstSize; i++) {
+  for (size_t i = 0; src[i] != '\0'; i++) {
     unsigned char ch = (unsigned char)src[i];
+    size_t needed = 0;
+    if (ch == '"' || ch == '\\' || ch == '\n' || ch == '\r' || ch == '\t') {
+      needed = 2;
+    } else if (ch >= 0x20) {
+      needed = 1;
+    }
+    if (needed == 0) continue;
+    if (pos + needed >= dstSize) {
+      if (overflowOut) *overflowOut = true;
+      break;
+    }
     if (ch == '"' || ch == '\\') {
       dst[pos++] = '\\';
       dst[pos++] = (char)ch;
@@ -1221,23 +1255,34 @@ void jsonAppendEscaped(char* dst, size_t dstSize, size_t& pos, const char* src) 
     } else if (ch == '\t') {
       dst[pos++] = '\\';
       dst[pos++] = 't';
-    } else if (ch >= 0x20) {
+    } else {
       dst[pos++] = (char)ch;
     }
   }
-  dst[pos] = '\0';
+  if (pos < dstSize) dst[pos] = '\0';
 }
 
-size_t buildSyncRequestBody(char* buf, size_t bufSize, const StatusSnapshot& s) {
+size_t buildSyncRequestBody(char* buf, size_t bufSize, const StatusSnapshot& s, size_t maxAcks, size_t& acksIncluded) {
+  acksIncluded = 0;
+  if (!buf || bufSize < 64) return 0;
+
   size_t pos = 0;
+  bool overflow = false;
   auto appendFmt = [&](const char* fmt, ...) {
-    if (pos >= bufSize) return;
+    if (overflow || pos >= bufSize) {
+      overflow = true;
+      return;
+    }
     va_list ap;
     va_start(ap, fmt);
     int n = vsnprintf(buf + pos, bufSize - pos, fmt, ap);
     va_end(ap);
-    if (n > 0) {
-      pos += ((size_t)n < bufSize - pos) ? (size_t)n : (bufSize - pos - 1);
+    if (n < 0 || (size_t)n >= (bufSize - pos)) {
+      overflow = true;
+      pos = bufSize - 1;
+      buf[pos] = '\0';
+    } else {
+      pos += (size_t)n;
     }
   };
 
@@ -1279,9 +1324,9 @@ size_t buildSyncRequestBody(char* buf, size_t bufSize, const StatusSnapshot& s) 
   }
 
   appendFmt("\"todayHasOcc\":%s,\"occasion\":\"", s.todayHasOcc ? "true" : "false");
-  jsonAppendEscaped(buf, bufSize, pos, s.occasion);
+  jsonAppendEscaped(buf, bufSize, pos, s.occasion, &overflow);
   appendFmt("\",\"activeMsg\":\"");
-  jsonAppendEscaped(buf, bufSize, pos, s.activeMsg);
+  jsonAppendEscaped(buf, bufSize, pos, s.activeMsg, &overflow);
   appendFmt("\",\"firmwareVersion\":\"%s\",", s.firmwareVersion[0] ? s.firmwareVersion : FIRMWARE_VERSION);
   appendFmt("\"uptimeSec\":%lu,\"freeHeap\":%lu,\"minFreeHeap\":%lu,",
             (unsigned long)s.uptimeSec, (unsigned long)s.freeHeap, (unsigned long)s.minFreeHeap);
@@ -1291,13 +1336,22 @@ size_t buildSyncRequestBody(char* buf, size_t bufSize, const StatusSnapshot& s) 
             (unsigned long)s.loopStackMinFree);
 
   appendFmt("\"acknowledgedIds\":[");
-  for (int i = 0; i < pendingAckCount; i++) {
-    if (i > 0) appendFmt(",");
+  for (int i = 0; i < pendingAckCount && acksIncluded < maxAcks && !overflow; i++) {
+    size_t worstItemBytes = (strlen(pendingAckIds[i]) * 2) + 6; // comma + quotes + closing ]}
+    if (pos + worstItemBytes >= bufSize) {
+      break;
+    }
+    if (acksIncluded > 0) appendFmt(",");
     appendFmt("\"");
-    jsonAppendEscaped(buf, bufSize, pos, pendingAckIds[i]);
+    jsonAppendEscaped(buf, bufSize, pos, pendingAckIds[i], &overflow);
     appendFmt("\"");
+    if (!overflow) acksIncluded++;
   }
   appendFmt("]}");
+  if (overflow) {
+    acksIncluded = 0;
+    return 0;
+  }
   return pos;
 }
 
@@ -1474,8 +1528,35 @@ bool processSyncResponseBody(const char* body, size_t len) {
   return true;
 }
 
+#if CHITTI_BACKEND_USE_TLS
+static WiFiClientSecure backendTlsClient;
+static bool backendTlsConfigured = false;
+#else
+static WiFiClient backendPlainClient;
+#endif
+static HTTPClient backendHttp;
+
+void resetBackendTransport() {
+  backendHttp.setReuse(false);
+  backendHttp.end();
+#if CHITTI_BACKEND_USE_TLS
+  backendTlsClient.stop();
+#else
+  backendPlainClient.stop();
+#endif
+}
+
 bool syncWithBackendNow() {
-  if (WiFi.status() != WL_CONNECTED) return false;
+  if (WiFi.status() != WL_CONNECTED) {
+    resetBackendTransport();
+    return false;
+  }
+
+#if CHITTI_BACKEND_USE_TLS
+  if (!isSystemTimeValidForTls()) {
+    return false;
+  }
+#endif
 
   StatusSnapshot snap;
   if (!getStatusSnapshot(snap, pdMS_TO_TICKS(15))) {
@@ -1484,48 +1565,84 @@ bool syncWithBackendNow() {
 
   drainAckQueue();
 
-  static char reqBuf[1536];
-  size_t reqLen = buildSyncRequestBody(reqBuf, sizeof(reqBuf), snap);
-  if (reqLen == 0) return false;
-
-  static char urlBuf[128];
-  snprintf(urlBuf, sizeof(urlBuf), "http://%s:%d/api/device/sync",
-           CHITTI_BACKEND_HOST, (int)CHITTI_BACKEND_PORT);
-
-  WiFiClient client;
-  client.setNoDelay(true);
-  HTTPClient http;
-  http.setReuse(false);
-  http.setTimeout(2500);
-  if (!http.begin(client, urlBuf)) {
-    if (syncFailStreak < 2 || (syncFailStreak % 5) == 0) {
-      Serial.println("[SYNC] HTTP begin failed");
-    }
+  static char reqBuf[2048];
+  size_t sentAckCount = 0;
+  size_t reqLen = buildSyncRequestBody(reqBuf, sizeof(reqBuf), snap, MAX_ACK_BATCH, sentAckCount);
+  if (reqLen == 0) {
+    Serial.println("[SYNC] Aborted sync: request buffer truncation detected");
     return false;
   }
 
-  http.addHeader("Content-Type", "application/json");
-  http.addHeader("x-device-token", CHITTI_DEVICE_TOKEN);
+#if CHITTI_BACKEND_USE_TLS
+  if (!backendTlsConfigured) {
+    backendTlsClient.useBuiltinCACertBundle();
+    backendTlsClient.setHandshakeTimeout(8);
+    backendTlsClient.setNoDelay(true);
+    backendTlsConfigured = true;
+  }
+  NetworkClient& transport = backendTlsClient;
+  const bool useTls = true;
+#else
+  backendPlainClient.setNoDelay(true);
+  NetworkClient& transport = backendPlainClient;
+  const bool useTls = false;
+#endif
 
-  int code = http.POST((uint8_t*)reqBuf, reqLen);
-  if (code != 200) {
+  int code = -1;
+  String resp;
+  for (int attempt = 0; attempt < 2; attempt++) {
+    bool wasConnected = transport.connected();
+    if (!backendHttp.begin(transport, CHITTI_BACKEND_HOST, (uint16_t)CHITTI_BACKEND_PORT, "/api/device/sync", useTls)) {
+      if (syncFailStreak < 2 || (syncFailStreak % 5) == 0) {
+        Serial.println("[SYNC] HTTP begin failed");
+      }
+      resetBackendTransport();
+      return false;
+    }
+
+    backendHttp.setReuse(true);
+    backendHttp.setConnectTimeout(8000);
+    backendHttp.setTimeout(useTls ? 8000 : 3000);
+    backendHttp.addHeader("Content-Type", "application/json");
+    backendHttp.addHeader("x-device-token", CHITTI_DEVICE_TOKEN);
+
+    code = backendHttp.POST((uint8_t*)reqBuf, reqLen);
+    if (code == 200) {
+      resp = backendHttp.getString();
+      backendHttp.end();
+      break;
+    }
+
+    if (attempt == 0 && wasConnected && code < 0) {
+      resetBackendTransport();
+      continue;
+    }
+
     if (syncFailStreak < 2 || (syncFailStreak % 5) == 0) {
+#if CHITTI_BACKEND_USE_TLS
+      char tlsErr[96] = "";
+      backendTlsClient.lastError(tlsErr, sizeof(tlsErr));
+      if (code < 0 && tlsErr[0]) {
+        Serial.printf("[SYNC] HTTPS error %d (%s)\n", code, tlsErr);
+      } else {
+        Serial.printf("[SYNC] HTTPS %d from %s:%d\n", code, CHITTI_BACKEND_HOST, (int)CHITTI_BACKEND_PORT);
+      }
+#else
       Serial.printf("[SYNC] HTTP %d from %s:%d\n", code, CHITTI_BACKEND_HOST, (int)CHITTI_BACKEND_PORT);
+#endif
     }
-    http.end();
+    resetBackendTransport();
     return false;
   }
-
-  String resp = http.getString();
-  http.end();
 
   if (!processSyncResponseBody(resp.c_str(), resp.length())) {
     Serial.println("[SYNC] Invalid JSON sync response");
+    resetBackendTransport();
     return false;
   }
 
-  // Only clear ACKs after server confirmed 200 ok:true
-  pendingAckCount = 0;
+  // Only remove the batch confirmed by server 200 ok:true
+  consumePendingAckIds(sentAckCount);
   return true;
 }
 
@@ -1534,29 +1651,52 @@ void weatherTask(void* arg) {
   for (;;) {
     if (wxRequest) {
       wxRequest = false;
+      resetBackendTransport(); // Avoid simultaneous TLS sessions on Core 0
       wxBusy = true;
       fetchWeatherNow();
       wxBusy = false;
     }
 
     unsigned long now = millis();
-    bool hasPendingAck = (ackCmdQueue && uxQueueMessagesWaiting(ackCmdQueue) > 0);
-    if (WiFi.status() == WL_CONNECTED && (hasPendingAck || (long)(now - nextBackendSyncMs) >= 0)) {
-      if (syncWithBackendNow()) {
-        if (syncFailStreak > 0) {
-          Serial.println("[SYNC] Backend reconnected");
-        }
-        syncFailStreak = 0;
-        unsigned long nextDelay = lastSyncDispatchedCmd ? 70UL : backendPollIntervalMs;
-        nextBackendSyncMs = millis() + nextDelay;
-      } else {
-        if (syncFailStreak < 6) syncFailStreak++;
-        unsigned long shift = (syncFailStreak > 3) ? 3 : (unsigned long)syncFailStreak;
-        unsigned long backoff = backendPollIntervalMs << shift;
-        if (backoff < 700UL) backoff = 700UL;
-        if (backoff > 15000UL) backoff = 15000UL;
-        nextBackendSyncMs = millis() + backoff;
+    if (WiFi.status() == WL_CONNECTED) {
+      if (ntpResyncNeeded) {
+        ntpResyncNeeded = false;
+        configTime(IST_OFFSET, 0, "pool.ntp.org", "time.nist.gov");
+        lastNtpSyncAttemptMs = now;
       }
+
+      bool hasPendingAck = (pendingAckCount > 0) || (ackCmdQueue && uxQueueMessagesWaiting(ackCmdQueue) > 0);
+#if CHITTI_BACKEND_USE_TLS
+      if (!isSystemTimeValidForTls()) {
+        if ((now - lastNtpSyncAttemptMs) >= 30000UL) {
+          configTime(IST_OFFSET, 0, "pool.ntp.org", "time.nist.gov");
+          lastNtpSyncAttemptMs = now;
+        }
+        if ((long)(now - nextBackendSyncMs) >= 0) {
+          Serial.println("[SYNC] Waiting for NTP sync before HTTPS TLS");
+          nextBackendSyncMs = now + 2000UL;
+        }
+      } else
+#endif
+      if ((hasPendingAck && syncFailStreak == 0) || (long)(now - nextBackendSyncMs) >= 0) {
+        if (syncWithBackendNow()) {
+          if (syncFailStreak > 0) {
+            Serial.println("[SYNC] Backend reconnected");
+          }
+          syncFailStreak = 0;
+          unsigned long nextDelay = (lastSyncDispatchedCmd || pendingAckCount > 0) ? 70UL : backendPollIntervalMs;
+          nextBackendSyncMs = millis() + nextDelay;
+        } else {
+          if (syncFailStreak < 6) syncFailStreak++;
+          unsigned long shift = (syncFailStreak > 3) ? 3 : (unsigned long)syncFailStreak;
+          unsigned long backoff = backendPollIntervalMs << shift;
+          if (backoff < 1000UL) backoff = 1000UL;
+          if (backoff > 15000UL) backoff = 15000UL;
+          nextBackendSyncMs = millis() + backoff;
+        }
+      }
+    } else {
+      resetBackendTransport();
     }
 
     vTaskDelay(20 / portTICK_PERIOD_MS);
@@ -2919,8 +3059,10 @@ void bootAnimation() {
 
   configTime(IST_OFFSET, 0, "pool.ntp.org", "time.nist.gov");
   lastWifiTry = millis();
+  lastNtpSyncAttemptMs = lastWifiTry;
+  wifiWasConnected = (WiFi.status() == WL_CONNECTED);
 
-  if (WiFi.status() == WL_CONNECTED) {
+  if (wifiWasConnected) {
     Serial.println("WiFi connected");
     for (; pct < 80; pct += 2) { drawBootFrame(6, pct, true); delay(10); }
     fetchWeatherNow();
@@ -3075,10 +3217,18 @@ void loop() {
     showMsg(tmp, d);
   }
 
-  // Wi-Fi illa na 60 sec ku oru dhadava retry
-  if (WiFi.status() != WL_CONNECTED && now - lastWifiTry > 60000UL) {
-    WiFi.begin(WIFI_SSID, WIFI_PASS);
-    lastWifiTry = now;
+  // Wi-Fi illa na 30 sec ku oru dhadava reconnect retry; reconnect aana NTP check
+  bool wifiUp = (WiFi.status() == WL_CONNECTED);
+  if (wifiUp && !wifiWasConnected) {
+    wifiWasConnected = true;
+    ntpResyncNeeded = true;
+  } else if (!wifiUp) {
+    wifiWasConnected = false;
+    if (now - lastWifiTry > 30000UL) {
+      WiFi.disconnect(false);
+      WiFi.begin(WIFI_SSID, WIFI_PASS);
+      lastWifiTry = now;
+    }
   }
 
   // Dizzy mudinjadhum: konjam kuzhappam
