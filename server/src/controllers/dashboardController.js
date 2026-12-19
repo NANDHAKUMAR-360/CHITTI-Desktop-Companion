@@ -17,25 +17,30 @@ function createDashboardController({ deviceService, commandService, scheduleServ
   async function getStatus(req, res, next) {
     try {
       const deviceId = validateDeviceId(req.query.deviceId, config.defaultDeviceId);
+      const light = req.query.light === '1' || req.query.includeSchedule === 'false';
       const [device, pendingCommands, recentCommands, schedule] = await Promise.all([
         deviceService.getDeviceStatus(deviceId, { refresh: true }),
         commandService.getPendingCommands(deviceId, { markDelivered: false, refresh: true }),
-        commandService.getRecentCommands(deviceId, 20, { refresh: true }),
-        scheduleService.getScheduleSnapshot(deviceId)
+        commandService.getRecentCommands(deviceId, light ? 10 : 20, { refresh: true }),
+        light ? Promise.resolve(null) : scheduleService.getScheduleSnapshot(deviceId)
       ]);
 
-      res.json({
+      const payload = {
         ok: true,
         device,
         pendingCount: pendingCommands.length,
         recentCommands,
-        scheduleReserved: schedule,
         capabilities: {
           ...FIRMWARE_CAPABILITIES,
           geminiAiEnabled: Boolean(config.geminiApiKey)
         },
         serverTime: new Date().toISOString()
-      });
+      };
+      if (schedule !== null) {
+        payload.scheduleReserved = schedule;
+      }
+
+      res.json(payload);
     } catch (err) {
       next(err);
     }
@@ -68,7 +73,8 @@ function createDashboardController({ deviceService, commandService, scheduleServ
       if (!commandId) {
         throw new AppError(400, 'VALIDATION_ERROR', 'command id is required');
       }
-      const command = await commandService.getCommandById(deviceId, commandId, { refresh: true });
+      const refresh = req.query.refresh === '1';
+      const command = await commandService.getCommandById(deviceId, commandId, { refresh });
       if (!command) {
         throw new AppError(404, 'COMMAND_NOT_FOUND', `Command not found: ${commandId}`);
       }
