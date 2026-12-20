@@ -1,17 +1,26 @@
 const { getZonedParts, doesCalendarEventMatchDate } = require('./scheduleService');
 
+function classifyWeatherCode(code) {
+  if (typeof code !== 'number' || !Number.isFinite(code)) {
+    return { code: null, condition: 'unknown', category: 'UNKNOWN' };
+  }
+  const c = Math.trunc(code);
+  if (c === 0) return { code: c, condition: 'Clear sky', category: 'CLEAR' };
+  if (c === 1) return { code: c, condition: 'Mainly clear', category: 'MAINLY_CLEAR' };
+  if (c === 2) return { code: c, condition: 'Partly cloudy', category: 'PARTLY_CLOUDY' };
+  if (c === 3) return { code: c, condition: 'Overcast', category: 'OVERCAST' };
+  if (c === 45 || c === 48) return { code: c, condition: 'Foggy', category: 'FOG' };
+  if (c >= 51 && c <= 57) return { code: c, condition: 'Drizzle', category: 'DRIZZLE' };
+  if (c >= 61 && c <= 67) return { code: c, condition: 'Rain', category: 'RAIN' };
+  if (c >= 71 && c <= 77) return { code: c, condition: 'Snow', category: 'SNOW' };
+  if (c >= 80 && c <= 82) return { code: c, condition: 'Showers', category: 'RAIN' };
+  if (c === 85 || c === 86) return { code: c, condition: 'Snow showers', category: 'SNOW' };
+  if (c >= 95 && c <= 99) return { code: c, condition: 'Thunderstorm', category: 'THUNDERSTORM' };
+  return { code: c, condition: 'Cloudy', category: 'OVERCAST' };
+}
+
 function describeWeatherCode(code) {
-  if (typeof code !== 'number' || !Number.isFinite(code)) return 'unknown';
-  if (code === 0) return 'Clear sky';
-  if (code <= 2) return 'Partly cloudy';
-  if (code === 3) return 'Cloudy';
-  if (code === 45 || code === 48) return 'Foggy';
-  if (code >= 51 && code <= 57) return 'Drizzle';
-  if (code >= 61 && code <= 67) return 'Rain';
-  if (code >= 71 && code <= 77) return 'Snow';
-  if (code >= 80 && code <= 82) return 'Showers';
-  if (code >= 95) return 'Thunderstorm';
-  return 'Cloudy';
+  return classifyWeatherCode(code).condition;
 }
 
 function getDayPeriod(hour) {
@@ -311,6 +320,7 @@ function classifyRequestRoute({ userMessage = '', actionType = 'NONE', recommend
 module.exports = {
   buildCompanionContext,
   classifyRequestRoute,
+  classifyWeatherCode,
   describeWeatherCode,
   getDayPeriod
 };

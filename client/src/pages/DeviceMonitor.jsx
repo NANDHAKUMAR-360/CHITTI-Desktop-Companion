@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Activity, Cpu, RefreshCw, Server, Wifi } from 'lucide-react';
 import { useChitti } from '../context/ChittiContext';
+import { classifyWmoCode } from '../utils/weather';
 
 function Row({ label, value, tone = 'default' }) {
   const valueTone =
@@ -26,6 +27,10 @@ export default function DeviceMonitor() {
   const {
     device,
     deviceOnline,
+    connectivityState,
+    oledState,
+    lastKnownOledState,
+    freshnessState,
     confirmedStatus,
     backendOnline,
     healthInfo,
@@ -80,12 +85,16 @@ export default function DeviceMonitor() {
 
       {/* Live Telemetry Overview Strip */}
       <div className="grid grid-cols-1 gap-3 xs:grid-cols-2 lg:grid-cols-4">
-        <div className={`chitti-glass rounded-2xl p-3.5 ${deviceOnline ? 'border-emerald-500/30' : ''}`}>
-          <div className="text-[11px] font-medium text-slate-400">Device Link</div>
-          <div className={`mt-1 text-sm font-semibold ${deviceOnline ? 'text-emerald-200' : 'text-slate-200'}`}>
-            {deviceOnline ? (confirmedStatus?.sleeping ? 'Online • Sleeping' : 'Online • Awake') : 'Offline'}
+        <div className={`chitti-glass rounded-2xl p-3.5 ${connectivityState === 'ONLINE' ? 'border-emerald-500/30' : ''}`}>
+          <div className="text-[11px] font-medium text-slate-400">Network Connectivity</div>
+          <div className={`mt-1 text-sm font-semibold ${connectivityState === 'ONLINE' ? 'text-emerald-200' : 'text-slate-200'}`}>
+            {connectivityState}
           </div>
-          <div className="mt-0.5 font-mono text-[11px] text-slate-400">{device.deviceId}</div>
+          <div className="mt-0.5 font-mono text-[11px] text-slate-400">
+            OLED: {oledState === 'UNKNOWN' && freshnessState === 'STALE' && lastKnownOledState !== 'UNKNOWN'
+              ? `${lastKnownOledState} (Stale)`
+              : oledState}
+          </div>
         </div>
         <div className="chitti-glass rounded-2xl p-3.5">
           <div className="text-[11px] font-medium text-slate-400">Wi-Fi Signal</div>
@@ -142,8 +151,13 @@ export default function DeviceMonitor() {
           <Row label="Device ID" value={device.deviceId} />
           <Row
             label="Connection Status"
-            value={deviceOnline ? 'ONLINE' : 'OFFLINE'}
-            tone={deviceOnline ? 'online' : 'muted'}
+            value={connectivityState}
+            tone={connectivityState === 'ONLINE' ? 'online' : (connectivityState === 'UNKNOWN' ? 'warn' : 'muted')}
+          />
+          <Row
+            label="Data Freshness"
+            value={freshnessState}
+            tone={freshnessState === 'CURRENT' ? 'online' : (freshnessState === 'STALE' ? 'warn' : 'muted')}
           />
           <Row
             label="Last Heartbeat"
@@ -167,9 +181,13 @@ export default function DeviceMonitor() {
             tone={deviceOnline && confirmedStatus ? 'default' : 'muted'}
           />
           <Row
-            label="Sleep State"
-            value={deviceOnline && confirmedStatus ? (confirmedStatus.sleeping ? 'Sleeping' : 'Awake') : 'N/A (Offline)'}
-            tone={deviceOnline && confirmedStatus ? 'default' : 'muted'}
+            label="Physical OLED State"
+            value={
+              oledState === 'UNKNOWN' && freshnessState === 'STALE' && lastKnownOledState !== 'UNKNOWN'
+                ? `Unknown (Last: ${lastKnownOledState} • Stale)`
+                : oledState
+            }
+            tone={oledState === 'UNKNOWN' ? (freshnessState === 'STALE' ? 'warn' : 'muted') : 'default'}
           />
           <Row
             label="Device Uptime"
@@ -199,6 +217,17 @@ export default function DeviceMonitor() {
                 : 'N/A'
             }
             tone={deviceOnline && confirmedStatus?.mpuOK ? 'default' : 'muted'}
+          />
+          <Row
+            label="Weather Telemetry"
+            value={
+              !deviceOnline || !confirmedStatus
+                ? 'N/A (Offline)'
+                : confirmedStatus.weatherOK
+                  ? `${classifyWmoCode(confirmedStatus.wxCode).condition} (WMO ${confirmedStatus.wxCode ?? '?'}) • ${Math.round(confirmedStatus.wxTemp)}°C • ${confirmedStatus.wxHumidity ?? '--'}%`
+                  : 'Unavailable'
+            }
+            tone={deviceOnline && confirmedStatus?.weatherOK ? 'online' : 'muted'}
           />
           <Row
             label="Reboot Capability"

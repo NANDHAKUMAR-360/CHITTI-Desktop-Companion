@@ -2,6 +2,13 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   ArrowRight,
+  Cloud,
+  CloudDrizzle,
+  CloudFog,
+  CloudLightning,
+  CloudOff,
+  CloudRain,
+  CloudSnow,
   CloudSun,
   Clock,
   Droplets,
@@ -15,6 +22,31 @@ import OLEDPreview from '../components/OLEDPreview/OLEDPreview';
 import DeviceStatus from '../components/DeviceStatus/DeviceStatus';
 import EmotionSelector from '../components/EmotionSelector/EmotionSelector';
 import { useChitti } from '../context/ChittiContext';
+import { classifyWmoCode } from '../utils/weather';
+
+function WeatherCategoryIcon({ category }) {
+  switch (category) {
+    case 'CLEAR':
+      return <Sun className="h-4 w-4 text-amber-300" aria-hidden="true" />;
+    case 'MAINLY_CLEAR':
+    case 'PARTLY_CLOUDY':
+      return <CloudSun className="h-4 w-4 text-[#8b9dff]" aria-hidden="true" />;
+    case 'OVERCAST':
+      return <Cloud className="h-4 w-4 text-slate-300" aria-hidden="true" />;
+    case 'FOG':
+      return <CloudFog className="h-4 w-4 text-slate-300" aria-hidden="true" />;
+    case 'DRIZZLE':
+      return <CloudDrizzle className="h-4 w-4 text-sky-300" aria-hidden="true" />;
+    case 'RAIN':
+      return <CloudRain className="h-4 w-4 text-sky-400" aria-hidden="true" />;
+    case 'SNOW':
+      return <CloudSnow className="h-4 w-4 text-cyan-200" aria-hidden="true" />;
+    case 'THUNDERSTORM':
+      return <CloudLightning className="h-4 w-4 text-amber-300" aria-hidden="true" />;
+    default:
+      return <CloudOff className="h-4 w-4 text-slate-500" aria-hidden="true" />;
+  }
+}
 
 export default function Home() {
   const {
@@ -161,24 +193,41 @@ export default function Home() {
           </div>
 
           <div className="mt-4 rounded-2xl border border-slate-800/90 bg-[#060a15] p-3">
-            <div className="flex items-center gap-2 text-xs text-slate-400">
-              <CloudSun className="h-4 w-4 text-[#8b9dff]" aria-hidden="true" />
-              <span>ESP32 Weather Sensor / API</span>
-            </div>
-            {deviceOnline && confirmedStatus?.weatherOK ? (
-              <div className="mt-1.5 flex items-baseline justify-between">
-                <span className="tabular-nums text-lg font-semibold text-white">
-                  {Math.round(confirmedStatus.wxTemp)}°C
-                </span>
-                <span className="tabular-nums text-xs text-slate-400">
-                  Humidity {confirmedStatus.wxHumidity ?? '--'}%
-                </span>
-              </div>
-            ) : (
-              <div className="mt-1.5 text-xs text-slate-400">
-                Unavailable until ESP32-S3 syncs weather
-              </div>
-            )}
+            {(() => {
+              const hasWeather = deviceOnline && confirmedStatus?.weatherOK;
+              const wmo = hasWeather
+                ? (device?.weather?.available ? device.weather : classifyWmoCode(confirmedStatus.wxCode))
+                : classifyWmoCode(null);
+              return (
+                <>
+                  <div className="flex items-center justify-between gap-2 text-xs text-slate-400">
+                    <span className="inline-flex items-center gap-2">
+                      <WeatherCategoryIcon category={wmo.category} />
+                      <span>ESP32 Weather Sensor / API</span>
+                    </span>
+                    {hasWeather && (
+                      <span className="rounded-full border border-slate-800 bg-slate-900/90 px-2 py-0.5 text-[10px] font-medium text-slate-200">
+                        {wmo.condition}
+                      </span>
+                    )}
+                  </div>
+                  {hasWeather ? (
+                    <div className="mt-1.5 flex items-baseline justify-between">
+                      <span className="tabular-nums text-lg font-semibold text-white">
+                        {Math.round(confirmedStatus.wxTemp)}°C
+                      </span>
+                      <span className="tabular-nums text-xs text-slate-400">
+                        Humidity {confirmedStatus.wxHumidity ?? '--'}%
+                      </span>
+                    </div>
+                  ) : (
+                    <div className="mt-1.5 text-xs text-slate-400">
+                      Unavailable until ESP32-S3 syncs weather
+                    </div>
+                  )}
+                </>
+              );
+            })()}
           </div>
         </div>
       </div>
