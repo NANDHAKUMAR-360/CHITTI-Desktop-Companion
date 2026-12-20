@@ -182,11 +182,52 @@ export function getFirmwareOccasionsForDate(year, month, day) {
   return list;
 }
 
+export const ANIMATION_PRESETS = [
+  { id: 'BIRTHDAY_SPARK', label: 'Birthday Spark', category: 'BIRTHDAY', description: 'Twinkling celebration stars & sparkles' },
+  { id: 'WEDDING_HEARTS', label: 'Wedding Hearts', category: 'WEDDING', description: 'Interlocking rings & floating hearts' },
+  { id: 'FESTIVAL_LANTERN', label: 'Festival Lantern', category: 'FESTIVAL', description: 'Warm glowing diya flame & sparkles' },
+  { id: 'OCCASION_STAR', label: 'Occasion Star', category: 'OCCASION', description: 'Special day star halo framing' },
+  { id: 'ALARM_PULSE', label: 'Alarm Pulse', category: 'ALARM', description: 'Ringing alarm bells & pulsing frame' },
+  { id: 'REMINDER_CARD', label: 'Reminder Card', category: 'CUSTOM', description: 'Clean card frame & chime dot' },
+  { id: 'WATER_DROP', label: 'Water Droplet', category: 'WATER', description: 'Drinking bottle & falling droplets' }
+];
+
+export const TEXT_ALIGN_OPTIONS = [
+  { id: 'LEFT', label: 'Left' },
+  { id: 'CENTER', label: 'Center' },
+  { id: 'RIGHT', label: 'Right' }
+];
+
+export const TEXT_SIZE_OPTIONS = [
+  { id: 'SMALL', label: 'Small', maxChars: 24, maxLinesTitle: 5, maxLinesNoTitle: 6 },
+  { id: 'MEDIUM', label: 'Medium', maxChars: 20, maxLinesTitle: 4, maxLinesNoTitle: 5 },
+  { id: 'LARGE', label: 'Large', maxChars: 16, maxLinesTitle: 3, maxLinesNoTitle: 4 },
+  { id: 'XLARGE', label: 'XL / Max', maxChars: 12, maxLinesTitle: 2, maxLinesNoTitle: 3 }
+];
+
+export function defaultAnimPresetForCategory(category) {
+  switch (String(category || '').toUpperCase()) {
+    case 'BIRTHDAY': return 'BIRTHDAY_SPARK';
+    case 'WEDDING':
+    case 'ANNIVERSARY': return 'WEDDING_HEARTS';
+    case 'FESTIVAL': return 'FESTIVAL_LANTERN';
+    case 'SPECIAL_OCCASION':
+    case 'OCCASION': return 'OCCASION_STAR';
+    case 'ALARM': return 'ALARM_PULSE';
+    case 'WATER': return 'WATER_DROP';
+    default: return 'REMINDER_CARD';
+  }
+}
+
 export const STORAGE_KEYS = {
   INTRO_ENABLED: 'chitti.ui.introEnabled',
   AUTO_PLAY_INTRO: 'chitti.ui.autoPlayIntro',
   SOUND_ENABLED: 'chitti.ui.soundEnabled',
   AUTO_POLL_ENABLED: 'chitti.ui.autoPollEnabled',
+  MOOD_SYNC_ENABLED: 'chitti.ui.moodSyncEnabled',
+  DISPLAY_TEXT_ALIGN: 'chitti.ui.displayTextAlign',
+  DISPLAY_TEXT_SIZE: 'chitti.ui.displayTextSize',
+  DASHBOARD_PREFS_META: 'chitti.ui.dashboardPrefsMeta',
   TEXT_HISTORY: 'chitti.ui.textHistory',
   SESSION_TOKEN: 'chitti.ui.sessionToken'
 };

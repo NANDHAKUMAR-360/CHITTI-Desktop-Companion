@@ -189,6 +189,8 @@ export default function AIChat() {
     notify,
     setPreviewState,
     refreshConnection,
+    moodSyncEnabled,
+    setMoodSyncEnabled,
     proactivePrefs,
     proactiveStatus,
     proactiveMessages,
@@ -218,9 +220,20 @@ export default function AIChat() {
 
   // Separated toggles:
   // 1) Physical Actions: explicit WAKE/SLEEP/EMOTION/PAGE requests
-  // 2) Mood Sync: optional passive conversational emotion mirroring
+  // 2) Mood Sync: conversational emotion mirroring (default ON, persisted in ChittiContext)
   const [physicalActionsEnabled, setPhysicalActionsEnabled] = useState(true);
-  const [syncEmotionToChitti, setSyncEmotionToChitti] = useState(false);
+  const syncEmotionToChitti = moodSyncEnabled;
+  const handleToggleMoodSync = () => {
+    const next = !syncEmotionToChitti;
+    setMoodSyncEnabled(next);
+    notify(
+      'info',
+      next ? 'Mood Sync Enabled' : 'Mood Sync Turned Off',
+      next
+        ? 'CHITTI OLED expressions will automatically mirror chat emotions when awake.'
+        : 'Passive mood sync paused; explicit Actions remain active.'
+    );
+  };
 
   // Hybrid Voice state
   const voiceCaps = useMemo(() => getVoiceCapabilities(), []);
@@ -1079,19 +1092,19 @@ export default function AIChat() {
             )}
           </button>
 
-          {/* Opt-in Ambient Mood Sync */}
+          {/* Persistent Conversational Mood Sync (Default ON) */}
           <button
             type="button"
-            onClick={() => setSyncEmotionToChitti((v) => !v)}
+            onClick={handleToggleMoodSync}
             aria-pressed={syncEmotionToChitti}
-            title="Also sync passive conversational moods automatically to OLED"
+            title="Mirror conversational moods automatically onto CHITTI OLED when awake"
             className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-[11px] font-medium transition sm:px-3 sm:text-xs ${
               syncEmotionToChitti
-                ? 'border-[#8b9dff]/60 bg-[#5e72eb]/25 text-[#dbe4ff]'
+                ? 'border-emerald-400/50 bg-emerald-500/15 text-emerald-200'
                 : 'border-slate-800 bg-[#080e20] text-slate-400 hover:border-slate-700 hover:text-slate-200'
             }`}
           >
-            <Sparkles className={`h-3.5 w-3.5 ${syncEmotionToChitti ? 'text-[#8b9dff]' : 'text-slate-500'}`} aria-hidden="true" />
+            <Sparkles className={`h-3.5 w-3.5 ${syncEmotionToChitti ? 'text-emerald-300' : 'text-slate-500'}`} aria-hidden="true" />
             <span>Mood Sync: {syncEmotionToChitti ? 'ON' : 'OFF'}</span>
           </button>
 
