@@ -1,4 +1,4 @@
-const { getZonedParts } = require('./scheduleService');
+const { getZonedParts, doesCalendarEventMatchDate } = require('./scheduleService');
 
 function describeWeatherCode(code) {
   if (typeof code !== 'number' || !Number.isFinite(code)) return 'unknown';
@@ -106,15 +106,14 @@ async function buildCompanionContext({
   const events = Array.isArray(schedule?.calendarEvents) ? schedule.calendarEvents : [];
   const reminders = Array.isArray(schedule?.reminders) ? schedule.reminders : [];
 
-  const todayMmDd = zoned.dateStr.slice(5);
-  const tomorrowMmDd = tomorrowStr.slice(5);
-
   const todayEvents = events
-    .filter((e) => e.date === zoned.dateStr || (e.repeat === 'YEARLY' && e.date?.slice(5) === todayMmDd) || e.repeat === 'DAILY')
+    .filter((e) => doesCalendarEventMatchDate(e, zoned.dateStr))
+    .sort((a, b) => (a.time || '').localeCompare(b.time || ''))
     .slice(0, 4);
 
   const tomorrowEvents = events
-    .filter((e) => e.date === tomorrowStr || (e.repeat === 'YEARLY' && e.date?.slice(5) === tomorrowMmDd) || e.repeat === 'DAILY')
+    .filter((e) => doesCalendarEventMatchDate(e, tomorrowStr))
+    .sort((a, b) => (a.time || '').localeCompare(b.time || ''))
     .slice(0, 4);
 
   const activeReminders = reminders.filter((r) => r.enabled).slice(0, 5);

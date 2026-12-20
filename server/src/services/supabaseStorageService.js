@@ -934,10 +934,12 @@ class SupabaseStorageService {
         }, { onConflict: 'id', ignoreDuplicates: true });
       if (error) throw new Error(`Supabase appendReminderLog error: ${error.message}`);
 
-      const currentLogs = this.cache.reminderLogs.get(deviceId) || [];
-      const nextLogs = [structuredClone(entry), ...currentLogs.filter((l) => l.id !== entry.id)].slice(0, 50);
-      this.cache.reminderLogs.set(deviceId, nextLogs);
-      this.cacheFetchedAt.reminderLogs.set(deviceId, this.nowFn());
+      if (this.cache.reminderLogs.has(deviceId)) {
+        const currentLogs = this.cache.reminderLogs.get(deviceId) || [];
+        const nextLogs = [structuredClone(entry), ...currentLogs.filter((l) => l.id !== entry.id)].slice(0, 50);
+        this.cache.reminderLogs.set(deviceId, nextLogs);
+        this.cacheFetchedAt.reminderLogs.set(deviceId, this.nowFn());
+      }
       return structuredClone(entry);
     });
   }

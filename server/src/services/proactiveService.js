@@ -1,5 +1,5 @@
 const crypto = require('crypto');
-const { getZonedParts } = require('./scheduleService');
+const { getZonedParts, doesCalendarEventMatchDate } = require('./scheduleService');
 
 const DEFAULT_PROACTIVE_PREFERENCES = {
   enabled: true,
@@ -245,7 +245,7 @@ function createProactiveService({ storage, deviceService, scheduleService, confi
 
       const devStatus = device?.status || null;
       const todayEvents = (schedule?.calendarEvents || []).filter(
-        (e) => e.date === zoned.dateStr || (e.repeat === 'YEARLY' && e.date?.slice(5) === zoned.dateStr.slice(5))
+        (e) => doesCalendarEventMatchDate(e, zoned.dateStr)
       );
 
       if (todayEvents.length > 0) {
