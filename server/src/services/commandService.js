@@ -118,36 +118,38 @@ function createCommandService({ storage, config, logger }) {
     const uniqueIds = [...new Set(commandIds)];
     const nowIso = new Date().toISOString();
 
-    const summary = await storage.mutateDeviceCommands(deviceId, (list) => {
-      const idMap = new Map(list.map((cmd, idx) => [cmd.id, idx]));
-      const acknowledged = [];
-      const alreadyAcknowledged = [];
-      const notFound = [];
+    const summary = typeof storage.acknowledgeDeviceCommands === 'function'
+      ? await storage.acknowledgeDeviceCommands(deviceId, uniqueIds, nowIso)
+      : await storage.mutateDeviceCommands(deviceId, (list) => {
+          const idMap = new Map(list.map((cmd, idx) => [cmd.id, idx]));
+          const acknowledged = [];
+          const alreadyAcknowledged = [];
+          const notFound = [];
 
-      for (const id of uniqueIds) {
-        if (!idMap.has(id)) {
-          notFound.push(id);
-          continue;
-        }
-        const idx = idMap.get(id);
-        const existing = list[idx];
-        if (existing.status === 'ACKNOWLEDGED') {
-          alreadyAcknowledged.push(id);
-          continue;
-        }
-        list[idx] = {
-          ...existing,
-          status: 'ACKNOWLEDGED',
-          acknowledgedAt: nowIso
-        };
-        acknowledged.push(id);
-      }
+          for (const id of uniqueIds) {
+            if (!idMap.has(id)) {
+              notFound.push(id);
+              continue;
+            }
+            const idx = idMap.get(id);
+            const existing = list[idx];
+            if (existing.status === 'ACKNOWLEDGED') {
+              alreadyAcknowledged.push(id);
+              continue;
+            }
+            list[idx] = {
+              ...existing,
+              status: 'ACKNOWLEDGED',
+              acknowledgedAt: nowIso
+            };
+            acknowledged.push(id);
+          }
 
-      return {
-        nextList: pruneHistory(list),
-        result: { acknowledged, alreadyAcknowledged, notFound }
-      };
-    });
+          return {
+            nextList: pruneHistory(list),
+            result: { acknowledged, alreadyAcknowledged, notFound }
+          };
+        });
 
     if (summary.acknowledged.length > 0 || summary.alreadyAcknowledged.length > 0) {
       logger.info('Command acknowledgements processed', {

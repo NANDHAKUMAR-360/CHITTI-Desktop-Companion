@@ -173,12 +173,12 @@ function createScheduleService({ storage, commandService, deviceService, config,
   let schedulerTimer = null;
   let tickRunning = false;
 
-  async function resolveSyncStatus(deviceId, lastCommandId) {
-    const deviceView = await deviceService.getDeviceStatus(deviceId);
+  async function resolveSyncStatus(deviceId, lastCommandId, deviceViewOverride = null) {
+    const deviceView = deviceViewOverride || await deviceService.getDeviceStatus(deviceId, { refresh: false });
     if (!lastCommandId) {
       return deviceView.online ? 'SAVED_ONLY' : 'DEVICE_OFFLINE';
     }
-    const cmd = await commandService.getCommandById(deviceId, lastCommandId);
+    const cmd = await commandService.getCommandById(deviceId, lastCommandId, { refresh: false });
     if (!cmd) {
       return deviceView.online ? 'WAITING_FOR_DEVICE' : 'DEVICE_OFFLINE';
     }
@@ -187,13 +187,19 @@ function createScheduleService({ storage, commandService, deviceService, config,
     return deviceView.online ? 'WAITING_FOR_DEVICE' : 'DEVICE_OFFLINE';
   }
 
-  async function decorateEvent(ev, deviceOnline) {
+  async function decorateEvent(ev, deviceViewOverride = null, remindersOverride = null) {
+    const deviceView = deviceViewOverride && typeof deviceViewOverride === 'object'
+      ? deviceViewOverride
+      : { online: Boolean(deviceViewOverride) };
+    const deviceOnline = Boolean(deviceView.online);
     let syncStatus = deviceOnline ? 'SAVED_ONLY' : 'DEVICE_OFFLINE';
     if (ev.linkedReminderId) {
-      const reminders = await storage.getReminders(ev.deviceId);
+      const reminders = Array.isArray(remindersOverride)
+        ? remindersOverride
+        : await storage.getReminders(ev.deviceId);
       const linked = reminders.find((r) => r.id === ev.linkedReminderId);
       if (linked?.lastCommandId) {
-        syncStatus = await resolveSyncStatus(ev.deviceId, linked.lastCommandId);
+        syncStatus = await resolveSyncStatus(ev.deviceId, linked.lastCommandId, deviceView);
       } else if (linked) {
         syncStatus = deviceOnline ? 'WAITING_FOR_DEVICE' : 'DEVICE_OFFLINE';
       }
@@ -204,8 +210,8 @@ function createScheduleService({ storage, commandService, deviceService, config,
     };
   }
 
-  async function decorateReminder(rem) {
-    const syncStatus = await resolveSyncStatus(rem.deviceId, rem.lastCommandId);
+  async function decorateReminder(rem, deviceViewOverride = null) {
+    const syncStatus = await resolveSyncStatus(rem.deviceId, rem.lastCommandId, deviceViewOverride);
     return {
       ...rem,
       syncStatus
@@ -213,8 +219,9 @@ function createScheduleService({ storage, commandService, deviceService, config,
   }
 
   async function listEvents(deviceId, filters = {}) {
-    const [events, deviceView] = await Promise.all([
+    const [events, reminders, deviceView] = await Promise.all([
       storage.getEvents(deviceId),
+      storage.getReminders(deviceId),
       deviceService.getDeviceStatus(deviceId)
     ]);
 
@@ -246,7 +253,7 @@ function createScheduleService({ storage, commandService, deviceService, config,
     }
 
     const sorted = [...filtered].sort((a, b) => `${a.date}T${a.time}`.localeCompare(`${b.date}T${b.time}`));
-    return Promise.all(sorted.map((ev) => decorateEvent(ev, deviceView.online)));
+    return Promise.all(sorted.map((ev) => decorateEvent(ev, deviceView, reminders)));
   }
 
   function mapEventRepeatToReminderType(ev) {
@@ -397,9 +404,12 @@ function createScheduleService({ storage, commandService, deviceService, config,
   }
 
   async function listReminders(deviceId) {
-    const reminders = await storage.getReminders(deviceId);
+    const [reminders, deviceView] = await Promise.all([
+      storage.getReminders(deviceId),
+      deviceService.getDeviceStatus(deviceId)
+    ]);
     const sorted = [...reminders].sort((a, b) => (a.nextRunAt || '9999').localeCompare(b.nextRunAt || '9999'));
-    return Promise.all(sorted.map(decorateReminder));
+    return Promise.all(sorted.map((rem) => decorateReminder(rem, deviceView)));
   }
 
   async function createReminder(input) {

@@ -131,14 +131,14 @@ function loadConfig(overrides = {}) {
     ),
     supabaseCacheTtlDeviceMs: parseIntInRange(
       overrides.supabaseCacheTtlDeviceMs ?? process.env.SUPABASE_CACHE_TTL_DEVICE_MS,
-      1000,
+      2500,
       'SUPABASE_CACHE_TTL_DEVICE_MS',
       0,
       300000
     ),
     supabaseCacheTtlCommandMs: parseIntInRange(
       overrides.supabaseCacheTtlCommandMs ?? process.env.SUPABASE_CACHE_TTL_COMMAND_MS,
-      1000,
+      2500,
       'SUPABASE_CACHE_TTL_COMMAND_MS',
       0,
       300000

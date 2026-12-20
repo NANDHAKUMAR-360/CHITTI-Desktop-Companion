@@ -27,14 +27,29 @@ function addDays(dateStr, days) {
   return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
 }
 
+function formatDurationCompact(ms) {
+  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) return null;
+  const totalSec = Math.floor(ms / 1000);
+  if (totalSec < 60) return `${totalSec}s`;
+  const totalMin = Math.floor(totalSec / 60);
+  if (totalMin < 60) return `${totalMin}m`;
+  const hours = Math.floor(totalMin / 60);
+  const mins = totalMin % 60;
+  if (hours < 24) return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
+  const days = Math.floor(hours / 24);
+  const remHours = hours % 24;
+  return remHours > 0 ? `${days}d ${remHours}h` : `${days}d`;
+}
+
 /**
  * Builds a unified, compact real-world context snapshot for Gemini and UI from
- * system clock, ESP32 telemetry, calendar/reminder state, and session/wake flags.
+ * system clock, ESP32 telemetry, recent command state, calendar/reminders, and wake flags.
  */
 async function buildCompanionContext({
   deviceId,
   deviceService,
   scheduleService,
+  commandService = null,
   config,
   wakeOverrideActive = false,
   now = new Date()
@@ -46,12 +61,16 @@ async function buildCompanionContext({
   const todayWeekday = weekdayNames[zoned.weekday] || 'Today';
   const dayPeriod = getDayPeriod(zoned.hour);
 
-  const [device, schedule] = await Promise.all([
-    deviceService.getDeviceStatus(deviceId).catch(() => null),
-    scheduleService.getScheduleSnapshot(deviceId).catch(() => null)
+  const [device, schedule, recentCommands] = await Promise.all([
+    deviceService.getDeviceStatus(deviceId, { refresh: false }).catch(() => null),
+    scheduleService.getScheduleSnapshot(deviceId).catch(() => null),
+    commandService
+      ? commandService.getRecentCommands(deviceId, 1, { refresh: false }).catch(() => [])
+      : Promise.resolve([])
   ]);
 
   const status = device?.status || null;
+  const lastCommand = Array.isArray(recentCommands) && recentCommands.length > 0 ? recentCommands[0] : null;
   const events = Array.isArray(schedule?.calendarEvents) ? schedule.calendarEvents : [];
   const reminders = Array.isArray(schedule?.reminders) ? schedule.reminders : [];
 
@@ -67,29 +86,59 @@ async function buildCompanionContext({
     .slice(0, 4);
 
   const activeReminders = reminders.filter((r) => r.enabled).slice(0, 5);
+  const deviceOnline = Boolean(device?.online);
   const weatherAvailable = Boolean(status?.weatherOK && typeof status?.wxTemp === 'number');
   const weatherCondition = weatherAvailable ? describeWeatherCode(status.wxCode) : null;
+  const offlineDurationMs = device && device.registered && !deviceOnline
+    ? (typeof device.statusAgeMs === 'number' ? device.statusAgeMs : null)
+    : 0;
+  const offlineDurationLabel = offlineDurationMs ? formatDurationCompact(offlineDurationMs) : null;
+  const lastInteractionLabel = typeof status?.lastInteractionMs === 'number'
+    ? formatDurationCompact(status.lastInteractionMs)
+    : null;
 
   const lines = [
     `Local Time (${tz}): ${zoned.dateStr} (${todayWeekday}), ${zoned.timeStr} (${dayPeriod})`
   ];
 
   if (device && device.registered && status) {
-    lines.push(
-      `ESP32 Companion (${deviceId}): ${device.online ? 'ONLINE' : 'OFFLINE'}, current OLED emotion=${status.emotion || 'UNKNOWN'}, page=${status.page || 'FACE'}, sleeping=${Boolean(status.sleeping)}, nightMode=${Boolean(status.nightNow)}, wakeOverride=${Boolean(wakeOverrideActive)}, water=${status.waterCount ?? 0}/${status.waterGoal ?? 8} glasses`
-    );
-    if (weatherAvailable) {
+    if (deviceOnline) {
       lines.push(
-        `Live Weather Telemetry: ${status.wxTemp.toFixed(1)} C, ${weatherCondition}, humidity ${status.wxHumidity ?? '--'}%`
+        `ESP32 Companion (${deviceId}): ONLINE, current OLED emotion=${status.emotion || 'UNKNOWN'}, page=${status.page || 'FACE'}, sleeping=${Boolean(status.sleeping)}, nightMode=${Boolean(status.nightNow)}, wakeOverride=${Boolean(wakeOverrideActive)}, water=${status.waterCount ?? 0}/${status.waterGoal ?? 8} glasses${lastInteractionLabel ? `, lastTouch/Interaction=${lastInteractionLabel} ago` : ''}`
       );
+      if (weatherAvailable) {
+        lines.push(
+          `Live Weather Telemetry: ${status.wxTemp.toFixed(1)} C, ${weatherCondition}, humidity ${status.wxHumidity ?? '--'}%`
+        );
+      } else {
+        lines.push('Live Weather Telemetry: currently unavailable on ESP32.');
+      }
+      if (status.todayHasOcc && status.occasion) {
+        lines.push(`Firmware Special Day: ${status.occasion}`);
+      }
     } else {
-      lines.push('Live Weather Telemetry: currently unavailable on ESP32.');
-    }
-    if (status.todayHasOcc && status.occasion) {
-      lines.push(`Firmware Special Day: ${status.occasion}`);
+      lines.push(
+        `ESP32 Companion (${deviceId}): OFFLINE (last seen ${device.lastSeenAt || 'unknown'}${offlineDurationLabel ? `, ${offlineDurationLabel} ago` : ''}). STALE/HISTORICAL last-known state: emotion=${status.emotion || 'UNKNOWN'}, page=${status.page || 'FACE'}, sleeping=${Boolean(status.sleeping)}, water=${status.waterCount ?? 0}/${status.waterGoal ?? 8}.`
+      );
+      lines.push(
+        'OFFLINE ACCURACY GUARD: The physical ESP32 hardware is currently OFFLINE. Do NOT claim the OLED is currently displaying that emotion/page or that CHITTI is currently awake/sleeping physically right now.'
+      );
+      if (weatherAvailable) {
+        lines.push(
+          `Historical Weather Snapshot (${offlineDurationLabel || 'stale'} ago — NOT live): ${status.wxTemp.toFixed(1)} C, ${weatherCondition}, humidity ${status.wxHumidity ?? '--'}%`
+        );
+      } else {
+        lines.push('Weather Telemetry: unavailable (ESP32 offline).');
+      }
     }
   } else {
-    lines.push(`ESP32 Companion (${deviceId}): offline / no live sensor telemetry yet.`);
+    lines.push(`ESP32 Companion (${deviceId}): OFFLINE / no live sensor telemetry yet.`);
+  }
+
+  if (lastCommand) {
+    lines.push(
+      `Last Hardware Command: ${lastCommand.type}${lastCommand.payload?.emotion ? `(${lastCommand.payload.emotion})` : ''} -> status=${lastCommand.status}`
+    );
   }
 
   lines.push(
@@ -117,13 +166,27 @@ async function buildCompanionContext({
     localTime: zoned.timeStr,
     weekday: todayWeekday,
     dayPeriod,
-    deviceOnline: Boolean(device?.online),
-    sleeping: Boolean(status?.sleeping),
-    nightNow: Boolean(status?.nightNow),
-    emotion: status?.emotion || 'NEUTRAL',
-    page: status?.page || 'FACE',
+    deviceOnline,
+    lastSeenAt: device?.lastSeenAt || null,
+    offlineDurationMs,
+    offlineDurationLabel,
+    sleeping: deviceOnline ? Boolean(status?.sleeping) : false,
+    nightNow: deviceOnline ? Boolean(status?.nightNow) : false,
+    emotion: deviceOnline ? (status?.emotion || 'NEUTRAL') : 'NEUTRAL',
+    page: deviceOnline ? (status?.page || 'FACE') : 'FACE',
+    lastInteractionMs: deviceOnline && typeof status?.lastInteractionMs === 'number' ? status.lastInteractionMs : null,
+    lastCommand: lastCommand
+      ? {
+          id: lastCommand.id,
+          type: lastCommand.type,
+          status: lastCommand.status,
+          createdAt: lastCommand.createdAt || null,
+          acknowledgedAt: lastCommand.acknowledgedAt || null
+        }
+      : null,
     weather: {
-      available: weatherAvailable,
+      available: deviceOnline && weatherAvailable,
+      stale: !deviceOnline && weatherAvailable,
       tempC: weatherAvailable ? Number(status.wxTemp.toFixed(1)) : null,
       condition: weatherCondition,
       humidity: weatherAvailable ? (status.wxHumidity ?? null) : null
@@ -137,7 +200,7 @@ async function buildCompanionContext({
     activeReminderCount: activeReminders.length,
     nextEventTitle: todayEvents[0]?.title || tomorrowEvents[0]?.title || null,
     nextReminderTitle: activeReminders[0]?.title || null,
-    specialOccasion: status?.todayHasOcc && status?.occasion ? status.occasion : null
+    specialOccasion: deviceOnline && status?.todayHasOcc && status?.occasion ? status.occasion : null
   };
 
   return {

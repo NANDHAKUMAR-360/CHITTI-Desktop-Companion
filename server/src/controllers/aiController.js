@@ -37,6 +37,7 @@ function createAiController({
         deviceId,
         deviceService,
         scheduleService,
+        commandService,
         config,
         wakeOverrideActive
       });
@@ -57,6 +58,7 @@ function createAiController({
         deviceId: parsed.deviceId,
         deviceService,
         scheduleService,
+        commandService,
         config,
         wakeOverrideActive
       });
@@ -76,7 +78,11 @@ function createAiController({
       });
 
       if (proactiveService) {
-        await proactiveService.recordUserActivity(parsed.deviceId).catch(() => {});
+        setImmediate(() => {
+          proactiveService
+            .recordUserActivity(parsed.deviceId, { minSyncIntervalMs: 30000 })
+            .catch(() => {});
+        });
       }
 
       const actionIntent = actionPlanner.resolveActionIntent({

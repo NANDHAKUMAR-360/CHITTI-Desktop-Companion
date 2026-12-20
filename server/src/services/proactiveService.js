@@ -140,11 +140,16 @@ function isRainWeatherCode(code) {
 }
 
 function createProactiveService({ storage, deviceService, scheduleService, config, logger }) {
+  const lastActivityDbSyncAt = new Map();
+  const lastActivityMemAt = new Map();
+
   async function getStateSnapshot(deviceId, nowMs = Date.now()) {
     const settingsRow = await storage.getSettings(deviceId);
     const prefs = mergePreferences(settingsRow, config.defaultTimezone);
     const zoned = getZonedParts(new Date(nowMs), prefs.timezone || config.defaultTimezone || 'Asia/Kolkata');
     const st = mergeProactiveState(settingsRow, zoned.dateStr, nowMs);
+    const memActivityAt = lastActivityMemAt.get(deviceId) || 0;
+    const effectiveLastUserActivityAtMs = Math.max(st.lastUserActivityAtMs, memActivityAt);
     const quietHoursActive = isHourWithinQuietHours(zoned.hour, prefs.quietHours);
     const windowName = getProactiveTimeWindow(zoned.hour);
 
@@ -163,7 +168,7 @@ function createProactiveService({ storage, deviceService, scheduleService, confi
         sentCountToday: st.sentCountToday,
         remainingToday,
         lastMessageAt: st.lastMessageAtMs ? new Date(st.lastMessageAtMs).toISOString() : null,
-        lastUserActivityAt: st.lastUserActivityAtMs ? new Date(st.lastUserActivityAtMs).toISOString() : null,
+        lastUserActivityAt: effectiveLastUserActivityAtMs ? new Date(effectiveLastUserActivityAtMs).toISOString() : null,
         nextEligibleAt: new Date(Math.max(nowMs, nextIntervalAt)).toISOString(),
         closedBrowserPushSupported: false
       },
@@ -192,19 +197,26 @@ function createProactiveService({ storage, deviceService, scheduleService, confi
     return getStateSnapshot(deviceId, nowMs);
   }
 
-  async function recordUserActivity(deviceId, { nowMs = Date.now() } = {}) {
+  async function recordUserActivity(deviceId, { nowMs = Date.now(), minSyncIntervalMs = 0 } = {}) {
+    lastActivityMemAt.set(deviceId, Math.max(lastActivityMemAt.get(deviceId) || 0, nowMs));
+    const lastDbAt = lastActivityDbSyncAt.get(deviceId) || 0;
+    if (minSyncIntervalMs > 0 && lastDbAt > 0 && (nowMs - lastDbAt) < minSyncIntervalMs) {
+      return { skippedThrottled: true };
+    }
+    lastActivityDbSyncAt.set(deviceId, nowMs);
     await storage.upsertSettings(deviceId, (existing) => {
       const base = existing || {};
       const prefs = mergePreferences(base, config.defaultTimezone);
       const zoned = getZonedParts(new Date(nowMs), prefs.timezone || 'Asia/Kolkata');
       const st = mergeProactiveState(base, zoned.dateStr, nowMs);
-      st.lastUserActivityAtMs = nowMs;
+      st.lastUserActivityAtMs = Math.max(st.lastUserActivityAtMs || 0, nowMs);
       return {
         ...base,
         proactive: prefs,
         proactiveState: st
       };
     });
+    return { skippedThrottled: false };
   }
 
   async function pickCandidate({ deviceId, prefs, state, zoned, effectiveLang, nowMs }) {
@@ -368,6 +380,10 @@ function createProactiveService({ storage, deviceService, scheduleService, confi
     const tz = prefs.timezone || config.defaultTimezone || 'Asia/Kolkata';
     const zoned = getZonedParts(new Date(nowMs), tz);
     const state = mergeProactiveState(settingsRow, zoned.dateStr, nowMs);
+    const memActivityAt = lastActivityMemAt.get(deviceId) || 0;
+    if (memActivityAt > state.lastUserActivityAtMs) {
+      state.lastUserActivityAtMs = memActivityAt;
+    }
 
     if (!prefs.enabled || prefs.paused) {
       const snap = await getStateSnapshot(deviceId, nowMs);

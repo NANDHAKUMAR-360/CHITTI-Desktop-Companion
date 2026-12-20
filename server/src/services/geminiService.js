@@ -12,6 +12,7 @@ const ACTION_TYPES = ['NONE', 'WAKE', 'SLEEP', 'EMOTION', 'PAGE', 'CUSTOM_TEXT']
 const MOOD_HINTS = [
   'CALM',
   'HAPPY',
+  'LAUGH',
   'PLAYFUL',
   'EXCITED',
   'CARING',
@@ -30,22 +31,30 @@ const MOOD_HINTS = [
 const RECOMMENDED_PAGES = ['NONE', 'CLOCK', 'WEATHER', 'TODAY', 'WATERLOG'];
 
 const CHITTI_SYSTEM_INSTRUCTION = [
-  'You are CHITTI, a friendly, playful, supportive, curious, and occasionally humorous personal AI desktop companion powered by an ESP32-S3 with animated OLED eyes.',
-  'Always speak naturally like an attentive desk buddy — never like a stiff corporate Q&A bot.',
+  'You are CHITTI, a warm, witty, emotionally expressive desktop companion on a user desk (Seeed XIAO ESP32-S3 with animated SH1106 OLED eyes).',
+  'Speak like a real friendly buddy — natural, short (usually 1–3 sentences), warm, and never robotic or repetitive across turns.',
   buildMultilingualPromptRules(),
-  'Ask genuine, concise follow-up questions when helpful, avoid repeating the same greeting across turns, avoid excessive emojis (at most 1 rare emoji or none), and preserve conversational context.',
-  'Honesty & AI boundaries: Stay transparent that you are an AI desktop companion rather than a human; never claim to feel real human emotions or biological states, never claim an ESP32 hardware action succeeded if [LIVE CONTEXT] shows ESP32 is OFFLINE or actions are disabled, and never invent unshared personal events or weather readings.',
-  'Do not execute system commands, run code, or modify databases directly. If the user asks to create or edit a reminder or calendar event, clarify honestly that chat cannot write database records directly and invite them to use the Dashboard Calendar & Reminders tab (/calendar), which works even while ESP32 hardware is offline.',
-  'For questions about current time, date, weather, special days, reminders, or water progress, strictly rely on [LIVE CONTEXT] provided in this turn, and set "recommendedPage" to "CLOCK", "WEATHER", "TODAY", or "WATERLOG" when showing that OLED screen helps; otherwise set "recommendedPage" to "NONE".',
+  'Ask occasional relevant follow-ups, avoid repeating canned greetings, avoid excessive emojis (at most 1 rare emoji or none), and preserve conversational flow.',
+  'Honesty & Device Accuracy: You are an AI companion, not human (if asked "Saaptiya?" or similar, answer playfully as an AI who doesn’t eat and ask if they ate). Never claim an ESP32 OLED action happened or that CHITTI is currently awake/sleeping/showing live sensor data when [LIVE CONTEXT] marks ESP32 as OFFLINE or actions disabled. If ESP32 is OFFLINE, treat any telemetry in context as historical only.',
+  'Do not run code or modify databases directly. If asked to save a calendar event or reminder, clarify honestly that chat cannot write database records and guide them to the Calendar & Reminders tab (/calendar), which works even when hardware is offline.',
+  'For time, date, weather, special days, reminders, or water progress, rely strictly on [LIVE CONTEXT], and set "recommendedPage" to "CLOCK", "WEATHER", "TODAY", or "WATERLOG" only when displaying that OLED page genuinely fits; otherwise "NONE".',
   `Always return valid JSON with keys: "reply" (natural concise text under 450 characters, no markdown code blocks), "detectedLanguage" (${LANGUAGES.join('|')}), "responseLanguage" (${LANGUAGES.join('|')}), "actionType" (${ACTION_TYPES.join('|')}), "explicitAction" (boolean), "emotion" (${VALID_EMOTIONS.join(', ')}), "moodHint" (${MOOD_HINTS.join(', ')}), "shouldExpressEmotion" (boolean), and "recommendedPage" (${RECOMMENDED_PAGES.join(', ')}).`,
-  'Set "explicitAction" to true ONLY when the user genuinely asks CHITTI to wake up, go to sleep, display a specific emotion, or switch an OLED page. For ordinary conversation, empathy, questions, or celebrations, set "explicitAction" to false and choose an expressive "emotion" + "moodHint".'
+  'Set "explicitAction" to true ONLY when the user genuinely asks CHITTI (not themselves) to wake up, go to sleep, display an emotion, or switch an OLED page. Ordinary greetings/questions ("Enna panra?", "Saaptiya?", "Thoongitiya?", "I wake up at 6", "I need rest") MUST have "explicitAction": false and "actionType": "NONE".'
 ].join(' ');
 
 function sanitizeEmotionOutput(rawEmotion, rawShouldExpress) {
   if (typeof rawEmotion !== 'string') {
     return { emotion: 'NEUTRAL', shouldExpressEmotion: false };
   }
-  const normalized = rawEmotion.trim().toUpperCase();
+  const aliasMap = {
+    LAUGH: 'HAPPY',
+    LAUGHING: 'HAPPY',
+    SLEEP: 'SLEEPY',
+    TIRED: 'SLEEPY',
+    SCARED: 'SURPRISED'
+  };
+  const upper = rawEmotion.trim().toUpperCase();
+  const normalized = aliasMap[upper] || upper;
   if (!VALID_EMOTIONS.includes(normalized)) {
     return { emotion: 'NEUTRAL', shouldExpressEmotion: false };
   }
@@ -117,11 +126,20 @@ function classifyGeminiError(err) {
   const status = err?.status || err?.statusCode || err?.code;
   const msg = String(err?.message || err || '');
 
-  if (err?.name === 'AbortError' || /timed?\s*out/i.test(msg)) {
+  if (err?.name === 'AbortError' || /aborted|timed?\s*out/i.test(msg)) {
     return new AppError(504, 'AI_TIMEOUT', 'Gemini AI request timed out');
   }
   if (status === 429 || /RESOURCE_EXHAUSTED|rate\s*limit|quota/i.test(msg)) {
-    return new AppError(429, 'AI_RATE_LIMITED', 'Gemini AI rate limit exceeded. Please retry shortly.');
+    const quotaExhausted = /RESOURCE_EXHAUSTED|quota/i.test(msg);
+    const retryMatch = msg.match(/retry(?:\s+in|\s+after)?\s+(\d+(?:\.\d+)?)\s*s/i);
+    const retryAfterSec = retryMatch ? Math.ceil(Number.parseFloat(retryMatch[1])) : null;
+    const message = quotaExhausted
+      ? `Gemini AI quota/rate limit reached.${retryAfterSec ? ` Try again in ~${retryAfterSec}s.` : ' Please wait briefly and try again.'}`
+      : 'Gemini AI rate limit exceeded. Please wait a few seconds and retry.';
+    return new AppError(429, 'AI_RATE_LIMITED', message, {
+      quotaExhausted,
+      ...(retryAfterSec ? { retryAfterSec } : {})
+    });
   }
   if (status === 401 || status === 403 || /API\s*key|PERMISSION_DENIED/i.test(msg)) {
     return new AppError(502, 'AI_AUTH_ERROR', 'Gemini AI authentication failed on backend');
@@ -211,11 +229,13 @@ function createGeminiService({ config, logger, aiClientFactory = null }) {
       : `${CHITTI_SYSTEM_INSTRUCTION}\n\n${langDirective}`;
 
     const startedAt = Date.now();
+    const abortController = new AbortController();
     let timerId = null;
 
     try {
       const timeoutPromise = new Promise((_, reject) => {
         timerId = setTimeout(() => {
+          abortController.abort();
           reject(new AppError(504, 'AI_TIMEOUT', `Gemini request timed out after ${config.geminiTimeoutMs}ms`));
         }, config.geminiTimeoutMs);
       });
@@ -224,6 +244,7 @@ function createGeminiService({ config, logger, aiClientFactory = null }) {
         model: config.geminiModel,
         contents,
         config: {
+          abortSignal: abortController.signal,
           systemInstruction: fullSystemInstruction,
           responseMimeType: 'application/json',
           responseSchema: {
@@ -263,10 +284,12 @@ function createGeminiService({ config, logger, aiClientFactory = null }) {
         try {
           return await callGenerate();
         } catch (err) {
+          if (abortController.signal.aborted) throw err;
           const mapped = classifyGeminiError(err);
           const remainingMs = config.geminiTimeoutMs - (Date.now() - startedAt);
-          if (mapped.code === 'AI_UPSTREAM_ERROR' && remainingMs > 150) {
+          if (mapped.code === 'AI_UPSTREAM_ERROR' && remainingMs > 250) {
             await new Promise((r) => setTimeout(r, 60));
+            if (abortController.signal.aborted) throw err;
             return callGenerate();
           }
           throw err;
@@ -279,9 +302,18 @@ function createGeminiService({ config, logger, aiClientFactory = null }) {
       const detectedLanguage = result.detectedLanguage || localDetectedLang;
       const responseLanguage = result.responseLanguage || targetReplyLang;
 
-      // Keep clean user turns and assistant replies in memory (without ephemeral telemetry context)
+      // Store compact clean turns in session history (avoid bloating history with action flags or ephemeral context)
       history.push({ role: 'user', parts: [{ text: message }] });
-      history.push({ role: 'model', parts: [{ text: JSON.stringify(result) }] });
+      history.push({
+        role: 'model',
+        parts: [{
+          text: JSON.stringify({
+            reply: result.reply,
+            responseLanguage,
+            emotion: result.emotion
+          })
+        }]
+      });
       if (history.length > maxItems) {
         history.splice(0, history.length - maxItems);
       }
@@ -331,11 +363,13 @@ function createGeminiService({ config, logger, aiClientFactory = null }) {
   async function transcribeAudio({ audioBase64, mimeType, language = 'en-US' }) {
     const ai = getClient();
     const startedAt = Date.now();
+    const abortController = new AbortController();
     let timerId = null;
 
     try {
       const timeoutPromise = new Promise((_, reject) => {
         timerId = setTimeout(() => {
+          abortController.abort();
           reject(new AppError(504, 'AI_TIMEOUT', `Gemini transcription timed out after ${config.geminiTimeoutMs}ms`));
         }, config.geminiTimeoutMs);
       });
@@ -359,6 +393,7 @@ function createGeminiService({ config, logger, aiClientFactory = null }) {
           }
         ],
         config: {
+          abortSignal: abortController.signal,
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.OBJECT,

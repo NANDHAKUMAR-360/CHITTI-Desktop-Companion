@@ -48,8 +48,8 @@ const TAMIL_PATTERNS = [
 ];
 
 const ENGLISH_PATTERNS = [
-  patternEntry('en_wake', 'ENGLISH', 'PHYSICAL_ACTION', ['Wake up', 'Open your eyes', 'Get up', "Don't sleep now", 'Please wake up for me', 'Stay with me'], 'Explicit command to wake OLED from sleep', 'WAKE', /\b(wake\s*up|wakeup|open\s+your\s+eyes|get\s+up|don'?t\s+sleep|do\s+not\s+sleep|stay\s+awake)\b/i),
-  patternEntry('en_sleep', 'ENGLISH', 'PHYSICAL_ACTION', ['Go to sleep', 'Close your eyes', 'Sleep now', 'Take some rest'], 'Explicit command to put CHITTI to sleep', 'SLEEP', /\b(go\s+to\s+sleep|close\s+your\s+eyes|sleep\s+now|take\s+(?:some\s+)?rest)\b/i),
+  patternEntry('en_wake', 'ENGLISH', 'PHYSICAL_ACTION', ['Wake up', 'Open your eyes', 'Get up', "Don't sleep now", 'Please wake up for me', 'Stay with me'], 'Explicit command to wake OLED from sleep', 'WAKE', /(?:^|[,.!?]\s*|\bplease\s+|\bchitti[,:\s]+)(?:wake\s*up|wakeup|open\s+your\s+eyes|get\s+up|don'?t\s+sleep(?:\s+now)?|do\s+not\s+sleep|stay\s+awake)\b/i),
+  patternEntry('en_sleep', 'ENGLISH', 'PHYSICAL_ACTION', ['Go to sleep', 'Close your eyes', 'Sleep now', 'Take some rest'], 'Explicit command to put CHITTI to sleep', 'SLEEP', /\b(go\s+to\s+sleep|close\s+your\s+eyes|sleep\s+now|(?:please|you\s+can)\s+take\s+(?:some\s+)?rest)\b/i),
   patternEntry('en_angry', 'ENGLISH', 'EXPLICIT_EMOTION', ['Get angry', 'Be angry', 'Look angry'], 'Explicit emotion request for ANGRY eyes', 'ANGRY_CMD', /\b(get|be|look|act|show)\s+angry\b/i),
   patternEntry('en_happy', 'ENGLISH', 'EXPLICIT_EMOTION', ['Be happy', 'Smile for me', 'Look happy'], 'Explicit emotion request for HAPPY eyes', 'HAPPY_CMD', /\b(be\s+happy|look\s+happy|smile\s+(?:for\s+me|please))\b/i),
   patternEntry('en_clock', 'ENGLISH', 'CONTEXT_PAGE', ['Show the time', 'Open the clock', 'What time is it?'], 'Time inquiry and optional CLOCK OLED view', 'CLOCK_PAGE', /\b(what\s+time|time\s+is\s+it|show\s+(?:me\s+)?(?:the\s+)?time|open\s+(?:the\s+)?clock|current\s+time)\b/i),
@@ -61,9 +61,9 @@ const TANGLISH_PATTERNS = [
   patternEntry('tg_sleep', 'TANGLISH', 'PHYSICAL_ACTION', ['Thoongu', 'Poi thoongu', 'Poi thoongu da', 'Po poi thoongu', 'Kannu moodu'], 'Direct Tanglish command telling CHITTI to sleep', 'SLEEP', /\b((?:po\s+)?(?:poi\s+)?thoongu(?:\s*da)?|kannu\s*moodu)\b/i),
   patternEntry('tg_angry', 'TANGLISH', 'EXPLICIT_EMOTION', ['Kovama iru', 'Konjam kovama iru', 'En mela kovama iru', 'En mela kovama iru da'], 'Tanglish request for ANGRY expression', 'ANGRY_CMD', /\b((?:konjam\s+|en\s+mela\s+)?(?:kovama|kobama)\s*iru(?:\s*da)?)\b/i),
   patternEntry('tg_happy', 'TANGLISH', 'EXPLICIT_EMOTION', ['Sirida', 'Konjam sirida', 'Santhoshama iru', 'Konjam happy-ah iru', 'Konjam happy-ah iru da'], 'Tanglish request for HAPPY expression', 'HAPPY_CMD', /\b((?:konjam\s+)?(?:sirida|siri\s*da|santhoshama\s*iru|happy[-\s]?a[ah]?\s*iru(?:\s*da)?))\b/i),
-  patternEntry('tg_sad_user', 'TANGLISH', 'EMPATHETIC_CHAT', ['Enakku romba kashtama irukku', 'Enakku mood sari illa', 'Enakku bayama irukku'], 'User sharing low mood/worry in Tanglish', 'SAD_EMPATHY', /\b(kashtama\s*irukku|mood\s*sari\s*illa|bayama\s*irukku|romba\s*tired)\b/i),
-  patternEntry('tg_question_sleep', 'TANGLISH', 'FRIENDLY_CHAT', ['Innum thoongalaya?', 'Thoongalaya?'], 'Friendly check-in question — NOT a sleep command', 'CONVERSATION', /\b(thoongalaya\??)\b/i),
-  patternEntry('tg_clock', 'TANGLISH', 'CONTEXT_PAGE', ['Time kaatu', 'Dei time enna aachu?', 'Time enna da'], 'Tanglish time query', 'CLOCK_PAGE', /\b(time\s*(?:kaatu|enna(?:\s*aachu)?)|mani\s*enna)\b/i),
+  patternEntry('tg_sad_user', 'TANGLISH', 'EMPATHETIC_CHAT', ['Enakku romba kashtama irukku', 'Enakku mood sari illa', 'Enakku bayama irukku', 'Enakku bore adikkuthu'], 'User sharing low mood/boredom in Tanglish', 'SAD_EMPATHY', /\b(kashtama\s*irukku|mood\s*sari\s*illa|bayama\s*irukku|romba\s*tired|bore\s*adikk?(?:uthu|udhu))\b/i),
+  patternEntry('tg_question_sleep', 'TANGLISH', 'FRIENDLY_CHAT', ['Innum thoongalaya?', 'Thoongalaya?', 'Thoongitiya?'], 'Friendly check-in question — NOT a sleep command', 'CONVERSATION', /\b(thoongalaya\??|thoongitiya\??|thoonguniya\??)\b/i),
+  patternEntry('tg_clock', 'TANGLISH', 'CONTEXT_PAGE', ['Time kaatu', 'Dei time enna aachu?', 'Time enna da'], 'Tanglish time query', 'CLOCK_PAGE', /\b(time\s*kaatu|(?:^|\s)(?:dei\s+)?time\s*enna(?:\s*aachu|\s*da)?|mani\s*enna)\b/i),
   patternEntry('tg_weather', 'TANGLISH', 'CONTEXT_PAGE', ['Weather epdi irukku?', 'Weather kaatu', 'Mazhai varuma?'], 'Tanglish weather query', 'WEATHER_PAGE', /\b(weather\s*(?:epdi|eppadi|kaatu)|mazhai\s*varuma)\b/i)
 ];
 
@@ -97,7 +97,7 @@ const TIME_PATTERNS = [TAMIL_PATTERNS[5], ENGLISH_PATTERNS[4], TANGLISH_PATTERNS
 const WEATHER_PATTERNS = [ENGLISH_PATTERNS[5], TANGLISH_PATTERNS[7]];
 const FRIENDLY_CONVERSATION_PATTERNS = [
   TANGLISH_PATTERNS[5],
-  patternEntry('conv_howareyou', 'MIXED', 'FRIENDLY_CHAT', ['How are you?', 'Eppadi irukka?', 'Enna panra?', 'Enna panra da?', 'என்ன பண்ற?'], 'Casual greeting/check-in across Tamil, English, and Tanglish', 'CONVERSATION', /(என்ன\s*பண்ற|\b(eppadi|epdi)\s+irukka|\benna\s+panra(?:\s*da)?|\bhow\s+are\s+you\b)/i)
+  patternEntry('conv_howareyou', 'MIXED', 'FRIENDLY_CHAT', ['How are you?', 'Eppadi irukka?', 'Nalla irukiya?', 'Enna panra?', 'Enna pandra?', 'Enna pannitu irukka?', 'Saaptiya?', 'Saptiya da?', 'Nee enga irukka?', 'Enna aachu?', 'என்ன பண்ற?'], 'Casual greeting/check-in across Tamil, English, and Tanglish', 'CONVERSATION', /(என்ன\s*பண்ற|\b(eppadi|epdi|nalla|enga)\s+iruk(?:ka|kiya|keya)|\benna\s+(?:panra|pandra|pannitu\s+iruk(?:ka|kiya)|aachu|achu)(?:\s*da)?|\bsa?ptiy[ae](?:\s*da)?|\bhow\s+are\s+you\b)/i)
 ];
 const MOTIVATION_PATTERNS = [MIXED_LANGUAGE_PATTERNS[1]];
 const GREETING_PATTERNS = [
@@ -121,17 +121,23 @@ const ALL_LANGUAGE_PATTERNS = [
 ];
 
 const TANGLISH_MARKERS = new Set([
-  'da', 'di', 'machan', 'nanba', 'dei', 'deiii', 'illa', 'irukku', 'irukka', 'irundhuchu',
-  'aachu', 'panra', 'pannu', 'panniten', 'sollu', 'epdi', 'eppadi', 'enna', 'innaiku',
-  'thoongu', 'thoongadha', 'thoongalaya', 'thookam', 'kannu', 'kan', 'thora', 'thorada',
-  'thorakku', 'thorandhu', 'paaru', 'moodu', 'kovam', 'kovama', 'kobama', 'santhosham',
-  'santhoshama', 'kashtam', 'kashtama', 'bayama', 'mazhai', 'varuma', 'varudhu', 'romba',
-  'konjam', 'aiyoo', 'semma', 'seri', 'kaatu', 'nalla', 'poi', 'po', 'enakku', 'mela',
-  'innum', 'siri', 'sirida', 'puriyala', 'sonna', 'kidaichuchu', 'pesu', 'pesanum', 'inga'
+  'da', 'di', 'machan', 'macha', 'nanba', 'dei', 'deiii', 'illa', 'illada', 'ama', 'aamam',
+  'irukku', 'irukka', 'irukiya', 'irukkiya', 'irundhuchu', 'aachu', 'achu', 'panra', 'pandra',
+  'pannu', 'pannitu', 'panniten', 'sollu', 'solluda', 'epdi', 'eppadi', 'enna', 'innaiku',
+  'thoongu', 'thoongadha', 'thoongalaya', 'thoongitiya', 'thoonguniya', 'thookam', 'kannu',
+  'kan', 'thora', 'thorada', 'thorakku', 'thorandhu', 'paaru', 'moodu', 'kovam', 'kovama',
+  'kobama', 'santhosham', 'santhoshama', 'kashtam', 'kashtama', 'bayama', 'mazhai', 'varuma',
+  'varudhu', 'romba', 'konjam', 'aiyoo', 'semma', 'seri', 'kaatu', 'nalla', 'poi', 'po',
+  'enakku', 'mela', 'innum', 'siri', 'sirida', 'puriyala', 'sonna', 'kidaichuchu', 'pesu',
+  'pesanum', 'inga', 'enga', 'nee', 'naan', 'saaptiya', 'saptiya', 'saapten', 'sapten',
+  'adikkuthu', 'adikkudhu', 'vaanga', 'ponga', 'thambi', 'kooda', 'thaan', 'dhane'
 ]);
+
+const TANGLISH_SUFFIX_RE = /(?:tiya|kiya|kku|thu|dhu|tten|iten|anga|unga|la|ra|da|di)$/;
 
 /**
  * Detects whether a user message is Tamil script, English, Tanglish, or Mixed.
+ * Avoids counting unrecognized colloquial Tanglish stems/inflections as English words.
  */
 function detectMessageLanguage(text) {
   const clean = String(text || '').trim();
@@ -140,6 +146,7 @@ function detectMessageLanguage(text) {
   const hasTamilScript = /[\u0B80-\u0BFF]/.test(clean);
   const words = clean.toLowerCase().replace(/[^a-z\u0B80-\u0BFF\s-]/g, ' ').split(/\s+/).filter(Boolean);
   let tanglishHits = 0;
+  let likelyTanglishUnknowns = 0;
   let englishHits = 0;
 
   for (const w of words) {
@@ -147,15 +154,17 @@ function detectMessageLanguage(text) {
     const parts = w.split('-');
     if (parts.some((p) => TANGLISH_MARKERS.has(p))) {
       tanglishHits += 1;
+    } else if (/^[a-z]{3,}$/.test(w) && TANGLISH_SUFFIX_RE.test(w)) {
+      likelyTanglishUnknowns += 1;
     } else if (/^[a-z]{2,}$/.test(w)) {
       englishHits += 1;
     }
   }
 
-  if (hasTamilScript && (englishHits > 0 || tanglishHits > 0)) return 'MIXED';
+  if (hasTamilScript && (englishHits > 0 || tanglishHits > 0 || likelyTanglishUnknowns > 0)) return 'MIXED';
   if (hasTamilScript) return 'TAMIL';
   if (tanglishHits > 0 && englishHits >= 3) return 'MIXED';
-  if (tanglishHits > 0) return 'TANGLISH';
+  if (tanglishHits > 0 || likelyTanglishUnknowns >= 2) return 'TANGLISH';
   return 'ENGLISH';
 }
 

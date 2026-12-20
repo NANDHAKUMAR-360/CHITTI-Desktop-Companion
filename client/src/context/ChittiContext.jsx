@@ -259,6 +259,13 @@ export function ChittiProvider({ children }) {
         }
         if (err.status === 401) {
           setStoredSessionToken('');
+          try {
+            for (const k of Object.keys(sessionStorage)) {
+              if (k.startsWith('chitti.ai.messages:') || k === 'chitti.ai.sessionId') {
+                sessionStorage.removeItem(k);
+              }
+            }
+          } catch {}
           setBackendOnline(true);
           setAuthState({ checked: true, authRequired: true, authenticated: false });
           return { backendOnline: true, session: { authRequired: true, authenticated: false } };
@@ -589,6 +596,13 @@ export function ChittiProvider({ children }) {
 
   const lockDashboard = useCallback(async () => {
     await logoutDashboard();
+    try {
+      for (const k of Object.keys(sessionStorage)) {
+        if (k.startsWith('chitti.ai.messages:') || k === 'chitti.ai.sessionId') {
+          sessionStorage.removeItem(k);
+        }
+      }
+    } catch {}
     setAuthState((prev) => ({ ...prev, authenticated: false }));
     notify('info', 'Session Locked', 'Dashboard session cleared.');
   }, [notify]);
