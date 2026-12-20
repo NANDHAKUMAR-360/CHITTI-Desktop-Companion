@@ -45,15 +45,15 @@ export default function DeviceMonitor() {
             value={device.statusAgeMs !== null && device.statusAgeMs !== undefined ? `${Math.round(device.statusAgeMs / 1000)}s` : 'N/A'}
           />
           <Row label="Heartbeat Count" value={device.heartbeatCount ?? 0} />
-          <Row label="Current Emotion" value={confirmedStatus?.emotion || 'N/A (Offline)'} />
-          <Row label="Current Page" value={confirmedStatus?.page || 'N/A'} />
+          <Row label="Current Emotion" value={deviceOnline && confirmedStatus ? confirmedStatus.emotion : 'N/A (Offline)'} />
+          <Row label="Current Page" value={deviceOnline && confirmedStatus ? confirmedStatus.page : 'N/A (Offline)'} />
           <Row
             label="Sleep State"
-            value={confirmedStatus ? (confirmedStatus.sleeping ? 'Sleeping' : 'Awake') : 'N/A'}
+            value={deviceOnline && confirmedStatus ? (confirmedStatus.sleeping ? 'Sleeping' : 'Awake') : 'N/A (Offline)'}
           />
           <Row
             label="Device Uptime"
-            value={confirmedStatus?.uptimeSec !== undefined ? `${confirmedStatus.uptimeSec}s` : 'N/A'}
+            value={deviceOnline && confirmedStatus?.uptimeSec !== undefined ? `${confirmedStatus.uptimeSec}s` : 'N/A (Offline)'}
           />
           <Row
             label="Firmware Version"
@@ -62,15 +62,16 @@ export default function DeviceMonitor() {
           <Row
             label="Touch / MPU6050"
             value={
-              confirmedStatus
+              deviceOnline && confirmedStatus
                 ? `${confirmedStatus.touchActive ? 'Touched' : 'Idle'} • MPU ${confirmedStatus.mpuOK ? 'OK' : 'N/A'}`
-                : 'N/A'
+                : 'N/A (Offline)'
             }
           />
           <Row
             label="Motion (Tilt / Shake)"
             value={
-              confirmedStatus?.tilt !== undefined || confirmedStatus?.shakeEnergy !== undefined
+              deviceOnline && confirmedStatus?.mpuOK &&
+              (confirmedStatus?.tilt !== undefined || confirmedStatus?.shakeEnergy !== undefined)
                 ? `${confirmedStatus?.tilt ?? 'N/A'} / ${confirmedStatus?.shakeEnergy ?? 'N/A'}`
                 : 'N/A'
             }
@@ -86,16 +87,16 @@ export default function DeviceMonitor() {
           </div>
           <Row
             label="Device Wi-Fi"
-            value={confirmedStatus ? (confirmedStatus.wifiConnected ? 'Connected' : 'Disconnected') : 'N/A'}
+            value={deviceOnline && confirmedStatus ? (confirmedStatus.wifiConnected ? 'Connected' : 'Disconnected') : 'Disconnected (Offline)'}
           />
           <Row
             label="Wi-Fi RSSI"
-            value={confirmedStatus?.wifiRssi !== undefined ? `${confirmedStatus.wifiRssi} dBm` : 'N/A'}
+            value={deviceOnline && confirmedStatus?.wifiConnected && confirmedStatus?.wifiRssi !== undefined ? `${confirmedStatus.wifiRssi} dBm` : 'N/A'}
           />
           <Row
             label="Free / Min Heap"
             value={
-              confirmedStatus?.freeHeap !== undefined
+              deviceOnline && confirmedStatus?.freeHeap !== undefined
                 ? `${confirmedStatus.freeHeap} / ${confirmedStatus.minFreeHeap ?? '?'} B`
                 : 'N/A'
             }
@@ -103,7 +104,7 @@ export default function DeviceMonitor() {
           <Row
             label="Task Stack Min Free (wx / loop)"
             value={
-              confirmedStatus?.weatherStackMinFree !== undefined
+              deviceOnline && confirmedStatus?.weatherStackMinFree !== undefined
                 ? `${confirmedStatus.weatherStackMinFree} / ${confirmedStatus.loopStackMinFree ?? '?'} B`
                 : 'N/A'
             }

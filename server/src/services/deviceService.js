@@ -41,6 +41,22 @@ function createDeviceService({ storage, config, logger }) {
         ...(existing ? existing.status : {}),
         ...fields
       };
+      // Purge stale sub-fields whenever firmware explicitly reports a sensor/link unavailable
+      if (fields.weatherOK === false) {
+        delete mergedStatus.wxTemp;
+        delete mergedStatus.wxHumidity;
+        delete mergedStatus.wxCode;
+      }
+      if (fields.mpuOK === false) {
+        delete mergedStatus.tilt;
+        delete mergedStatus.shakeEnergy;
+      }
+      if (fields.wifiConnected === false) {
+        delete mergedStatus.wifiRssi;
+      }
+      if (fields.todayHasOcc === false) {
+        delete mergedStatus.occasion;
+      }
       return {
         deviceId,
         firstSeenAt: existing ? existing.firstSeenAt : nowIso,

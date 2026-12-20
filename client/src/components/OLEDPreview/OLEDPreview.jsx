@@ -87,8 +87,10 @@ export default function OLEDPreview({ compact = false }) {
   const canvasRef = useRef(null);
   const stateRef = useRef(previewState);
   const confirmedRef = useRef(confirmedStatus);
+  const onlineRef = useRef(deviceOnline);
   stateRef.current = previewState;
   confirmedRef.current = confirmedStatus;
+  onlineRef.current = deviceOnline;
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -152,7 +154,7 @@ export default function OLEDPreview({ compact = false }) {
       } else if (page === 'CUSTOM_TEXT') {
         drawCustomTextFrame(ctx, curPreview.customTitle, curPreview.customText, FG_COLOR, BG_COLOR);
       } else if (page !== 'FACE') {
-        drawInfoPageFrame(ctx, page, confirmedRef.current, FG_COLOR, BG_COLOR, now);
+        drawInfoPageFrame(ctx, page, onlineRef.current ? confirmedRef.current : null, FG_COLOR, BG_COLOR, now);
       } else {
         const tgt = targetFace(emotion);
         const k = 1 - Math.exp(-dtMs / 75);

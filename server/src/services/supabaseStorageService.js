@@ -375,6 +375,10 @@ class SupabaseStorageService {
       p.emotion !== n.emotion ||
       p.page !== n.page ||
       Boolean(p.sleeping) !== Boolean(n.sleeping) ||
+      Boolean(p.nightNow) !== Boolean(n.nightNow) ||
+      Boolean(p.wifiConnected) !== Boolean(n.wifiConnected) ||
+      Boolean(p.touchActive) !== Boolean(n.touchActive) ||
+      (p.activeMsg || '') !== (n.activeMsg || '') ||
       p.waterCount !== n.waterCount ||
       Boolean(p.mpuOK) !== Boolean(n.mpuOK) ||
       Boolean(p.weatherOK) !== Boolean(n.weatherOK) ||
