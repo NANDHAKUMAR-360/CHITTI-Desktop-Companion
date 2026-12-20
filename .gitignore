@@ -1,25 +1,50 @@
-# Firmware secrets (never commit local Wi-Fi passwords or device tokens)
+# Secrets and local environment overrides (never commit real credentials or tokens)
 secrets.h
-
-# Environment files
 .env
 **/.env
+.env.*
+**/.env.*
+!.env.example
+!**/.env.example
 *.local
+*.key
+*.pem
+*.p12
+*.pfx
+*.crt
+*.der
 
-# Dependencies and build outputs
+# Node.js, frontend, and compiler build outputs
 node_modules/
 **/node_modules/
+dist/
 client/dist/
 build/
+coverage/
+.vite/
+.eslintcache
 
-# Runtime local storage and backups
+# Firmware binaries and Arduino caches
+*.bin
+*.elf
+*.map
+.arduino15/
+
+# Runtime storage, database dumps, logs, and personal backups
+server/data/
 server/data/*.json
 server/data/.session-secret
 server/data/backups/
 backups/
+*.dump
+*.sql.bak
+*.log
+logs/
 *.tmp
-dist/
 
-# OS / Editor
+# OS and IDE temporary artifacts (preserve intentional .vscode configs)
 .DS_Store
 Thumbs.db
+desktop.ini
+*.swp
+*.swo
