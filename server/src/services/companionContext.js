@@ -52,6 +52,7 @@ async function buildCompanionContext({
   commandService = null,
   config,
   wakeOverrideActive = false,
+  resolveWakeOverride = null,
   now = new Date()
 }) {
   const tz = config.defaultTimezone || 'Asia/Kolkata';
@@ -62,16 +63,39 @@ async function buildCompanionContext({
   const dayPeriod = getDayPeriod(zoned.hour);
 
   let telemetryUnavailable = false;
-  const [device, schedule, recentCommands] = await Promise.all([
+  let [device, schedule, recentCommands, pendingCommands] = await Promise.all([
     deviceService.getDeviceStatus(deviceId, { refresh: true }).catch(() => {
       telemetryUnavailable = true;
       return null;
     }),
     scheduleService.getScheduleSnapshot(deviceId).catch(() => null),
     commandService
-      ? commandService.getRecentCommands(deviceId, 1, { refresh: true }).catch(() => [])
+      ? commandService.getRecentCommands(deviceId, 5, { refresh: true }).catch(() => [])
+      : Promise.resolve([]),
+    commandService && typeof resolveWakeOverride === 'function'
+      ? commandService.getPendingCommands(deviceId, { markDelivered: false, refresh: true }).catch(() => [])
       : Promise.resolve([])
   ]);
+
+  // Close rare Promise.all race where a command ACK completed just after device status read
+  if (device?.online && device?.status?.sleeping === true && Array.isArray(recentCommands)) {
+    const devSeenMs = device.lastSeenAt ? Date.parse(device.lastSeenAt) : NaN;
+    const ackedWakeNewerThanDevice = recentCommands.some((c) => {
+      if (c.type !== 'WAKE' || c.status !== 'ACKNOWLEDGED' || !c.acknowledgedAt) return false;
+      const ackMs = Date.parse(c.acknowledgedAt);
+      return Number.isFinite(ackMs) && (!Number.isFinite(devSeenMs) || ackMs > devSeenMs);
+    });
+    if (ackedWakeNewerThanDevice) {
+      const refreshedDevice = await deviceService.getDeviceStatus(deviceId, { refresh: true }).catch(() => null);
+      if (refreshedDevice) {
+        device = refreshedDevice;
+      }
+    }
+  }
+
+  const effectiveWakeOverride = typeof resolveWakeOverride === 'function'
+    ? Boolean(resolveWakeOverride({ device, recentCommands, pendingCommands }))
+    : Boolean(wakeOverrideActive);
 
   const status = device?.status || null;
   const lastCommand = Array.isArray(recentCommands) && recentCommands.length > 0 ? recentCommands[0] : null;
@@ -107,9 +131,19 @@ async function buildCompanionContext({
 
   if (device && device.registered && status) {
     if (deviceOnline) {
+      const isSleeping = Boolean(status.sleeping);
+      lines.push(`ESP32 Connectivity (${deviceId}): ONLINE (Wi-Fi and backend heartbeat active)`);
       lines.push(
-        `ESP32 Companion (${deviceId}): ONLINE, current OLED emotion=${status.emotion || 'UNKNOWN'}, page=${status.page || 'FACE'}, sleeping=${Boolean(status.sleeping)}, nightMode=${Boolean(status.nightNow)}, wakeOverride=${Boolean(wakeOverrideActive)}, water=${status.waterCount ?? 0}/${status.waterGoal ?? 8} glasses${lastInteractionLabel ? `, lastTouch/Interaction=${lastInteractionLabel} ago` : ''}`
+        `Physical OLED State: ${isSleeping ? 'SLEEPING (sleeping=true — eyes closed on OLED, NOT awake)' : 'AWAKE (sleeping=false — eyes open on OLED)'}`
       );
+      lines.push(
+        `Emotion: ${status.emotion || 'UNKNOWN'}, Page: ${status.page || 'FACE'}, nightMode=${Boolean(status.nightNow)}, wakeOverride=${effectiveWakeOverride}, water=${status.waterCount ?? 0}/${status.waterGoal ?? 8} glasses${lastInteractionLabel ? `, lastTouch/Interaction=${lastInteractionLabel} ago` : ''}`
+      );
+      if (isSleeping) {
+        lines.push(
+          'SLEEPING ACCURACY GUARD: Live hardware telemetry confirms sleeping=true. ONLINE means network connectivity only — the physical CHITTI OLED is currently SLEEPING, NOT awake. Do NOT claim CHITTI is awake or active physically; report the sleeping state honestly unless executing an authorized WAKE action right now.'
+        );
+      }
       if (weatherAvailable) {
         lines.push(
           `Live Weather Telemetry: ${status.wxTemp.toFixed(1)} C, ${weatherCondition}, humidity ${status.wxHumidity ?? '--'}%`
@@ -176,6 +210,7 @@ async function buildCompanionContext({
     dayPeriod,
     telemetryUnavailable,
     deviceOnline,
+    wakeOverrideActive: effectiveWakeOverride,
     lastSeenAt: device?.lastSeenAt || null,
     offlineDurationMs,
     offlineDurationLabel,
@@ -214,6 +249,8 @@ async function buildCompanionContext({
 
   return {
     device,
+    recentCommands,
+    pendingCommands,
     zoned,
     summary,
     contextBlock: lines.join('\n')
