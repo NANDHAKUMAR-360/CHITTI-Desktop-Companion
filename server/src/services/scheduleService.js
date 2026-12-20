@@ -275,27 +275,7 @@ function createScheduleService({ storage, commandService, deviceService, config,
     const nowIso = new Date().toISOString();
     const id = crypto.randomUUID();
 
-    let linkedReminderId = null;
-    if (input.reminderEnabled) {
-      const sched = computeEventReminderSchedule(input);
-      const rem = await createReminder({
-        deviceId: input.deviceId,
-        title: input.title,
-        message: input.personName ? `${input.title} (${input.personName})` : input.title,
-        type: mapEventRepeatToReminderType(input),
-        startDate: sched.startDate,
-        startTime: sched.startTime,
-        endDate: null,
-        repeatIntervalHours: 1,
-        repeatDaysOfWeek: [],
-        enabled: true,
-        timezone: sched.timezone,
-        sourceEventId: id
-      });
-      linkedReminderId = rem.id;
-    }
-
-    const event = {
+    let event = {
       id,
       deviceId: input.deviceId,
       title: input.title,
@@ -307,7 +287,7 @@ function createScheduleService({ storage, commandService, deviceService, config,
       repeat: input.repeat || 'NONE',
       reminderEnabled: Boolean(input.reminderEnabled),
       reminderMinutesBefore: input.reminderMinutesBefore || 0,
-      linkedReminderId,
+      linkedReminderId: null,
       createdAt: nowIso,
       updatedAt: nowIso
     };
@@ -316,6 +296,72 @@ function createScheduleService({ storage, commandService, deviceService, config,
       list.push(event);
       return { nextList: list, result: event };
     });
+
+    if (input.reminderEnabled) {
+      let createdReminder = null;
+      try {
+        const sched = computeEventReminderSchedule(input);
+        createdReminder = await createReminder({
+          deviceId: input.deviceId,
+          title: input.title,
+          message: input.personName ? `${input.title} (${input.personName})` : input.title,
+          type: mapEventRepeatToReminderType(input),
+          startDate: sched.startDate,
+          startTime: sched.startTime,
+          endDate: null,
+          repeatIntervalHours: 1,
+          repeatDaysOfWeek: [],
+          enabled: true,
+          timezone: sched.timezone,
+          sourceEventId: id
+        });
+
+        const linkedUpdatedAt = new Date().toISOString();
+        event = await storage.mutateEvents(input.deviceId, (list) => {
+          let updatedEvent = null;
+          const nextList = list.map((e) => {
+            if (e.id !== id) return e;
+            updatedEvent = {
+              ...e,
+              linkedReminderId: createdReminder.id,
+              updatedAt: linkedUpdatedAt
+            };
+            return updatedEvent;
+          });
+          if (!updatedEvent) {
+            updatedEvent = {
+              ...event,
+              linkedReminderId: createdReminder.id,
+              updatedAt: linkedUpdatedAt
+            };
+            nextList.push(updatedEvent);
+          }
+          return { nextList, result: updatedEvent };
+        });
+      } catch (err) {
+        if (createdReminder?.id) {
+          await deleteReminder(input.deviceId, createdReminder.id).catch((cleanupErr) => {
+            logger.warn('Failed to roll back linked reminder after event creation error', {
+              eventId: id,
+              reminderId: createdReminder.id,
+              deviceId: input.deviceId,
+              error: cleanupErr.message
+            });
+          });
+        }
+        await storage.mutateEvents(input.deviceId, (list) => ({
+          nextList: list.filter((e) => e.id !== id),
+          result: null
+        })).catch((cleanupErr) => {
+          logger.warn('Failed to roll back calendar event after reminder failure', {
+            eventId: id,
+            deviceId: input.deviceId,
+            error: cleanupErr.message
+          });
+        });
+        throw err;
+      }
+    }
 
     logger.info('Calendar event created', { eventId: id, deviceId: input.deviceId, date: event.date });
     const deviceView = await deviceService.getDeviceStatus(input.deviceId);
