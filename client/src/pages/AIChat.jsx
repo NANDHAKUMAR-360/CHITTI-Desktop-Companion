@@ -40,7 +40,63 @@ import {
 } from '../utils/speech';
 
 const SESSION_STORAGE_KEY = 'chitti.ai.sessionId';
+const MESSAGES_STORAGE_PREFIX = 'chitti.ai.messages:';
 const VOICE_LANG_STORAGE_KEY = 'chitti.ai.voiceLang';
+
+function loadStoredMessages(sessionId) {
+  try {
+    const raw = sessionStorage.getItem(`${MESSAGES_STORAGE_PREFIX}${sessionId}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed) || parsed.length === 0) return null;
+    const valid = parsed.filter(
+      (m) => m && typeof m.id === 'string' && (m.role === 'user' || m.role === 'assistant') && typeof m.text === 'string'
+    );
+    return valid.length > 0 ? valid.slice(-40) : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveStoredMessages(sessionId, list) {
+  try {
+    const clean = (Array.isArray(list) ? list : [])
+      .slice(-40)
+      .map((m) => ({
+        id: m.id,
+        role: m.role,
+        text: m.text,
+        ts: m.ts,
+        ...(m.isProactive ? { isProactive: true, proactiveKind: m.proactiveKind } : {}),
+        ...(m.routeCategory ? { routeCategory: m.routeCategory } : {}),
+        ...(m.emotion ? { emotion: m.emotion } : {}),
+        ...(m.moodHint ? { moodHint: m.moodHint } : {}),
+        ...(m.recommendedPage ? { recommendedPage: m.recommendedPage } : {}),
+        ...(m.languageInfo ? { languageInfo: m.languageInfo } : {}),
+        ...(m.commandDispatched ? {
+          commandDispatched: true,
+          physicalActionDispatched: Boolean(m.physicalActionDispatched),
+          commandType: m.commandType || null,
+          commandId: m.commandId || null,
+          commandStatus: m.commandStatus || null
+        } : {}),
+        ...(m.actionIntent ? { actionIntent: m.actionIntent } : {}),
+        ...(m.emotionDecision ? { emotionDecision: m.emotionDecision } : {}),
+        ...(typeof m.latencyMs === 'number' ? { latencyMs: m.latencyMs } : {})
+      }));
+    sessionStorage.setItem(`${MESSAGES_STORAGE_PREFIX}${sessionId}`, JSON.stringify(clean));
+  } catch {
+    // Ignore storage unavailability
+  }
+}
+
+function clearStoredMessages(sessionId) {
+  try {
+    if (sessionId) {
+      sessionStorage.removeItem(`${MESSAGES_STORAGE_PREFIX}${sessionId}`);
+    }
+  } catch {}
+}
 
 function getOrCreateSessionId() {
   try {
@@ -93,7 +149,7 @@ const ROUTE_META = {
 
 function resolveTtsLang(responseLang, selectedVoiceLang) {
   if (responseLang === 'TAMIL') return 'ta-IN';
-  if (responseLang === 'TANGLISH') return selectedVoiceLang === 'ta-IN' ? 'en-IN' : selectedVoiceLang;
+  if (responseLang === 'TANGLISH') return selectedVoiceLang === 'ta-IN' ? 'en-IN' : (selectedVoiceLang === 'en-US' ? 'en-IN' : selectedVoiceLang);
   if (responseLang === 'ENGLISH' && selectedVoiceLang === 'ta-IN') return 'en-US';
   return selectedVoiceLang;
 }
@@ -118,7 +174,13 @@ export default function AIChat() {
   } = useChitti();
 
   const [sessionId, setSessionId] = useState(getOrCreateSessionId);
-  const [messages, setMessages] = useState([makeWelcomeMessage]);
+  const isAuthed = !authState.authRequired || authState.authenticated;
+  const [messages, setMessages] = useState(() => {
+    if (!authState.authRequired || authState.authenticated) {
+      return loadStoredMessages(sessionId) || [makeWelcomeMessage()];
+    }
+    return [makeWelcomeMessage()];
+  });
   const [showProactivePanel, setShowProactivePanel] = useState(false);
   const [savingProactive, setSavingProactive] = useState(false);
   const [contextSummary, setContextSummary] = useState(null);
@@ -155,6 +217,7 @@ export default function AIChat() {
     model: 'gemini-2.5-flash'
   });
 
+  const isMountedRef = useRef(true);
   const listEndRef = useRef(null);
   const recognitionRef = useRef(null);
   const recognitionLockRef = useRef('idle'); // idle | starting | listening | stopping
@@ -162,7 +225,22 @@ export default function AIChat() {
   const mediaRecorderSessionRef = useRef(null);
   const recordTimerRef = useRef(null);
   const seenProactiveIdsRef = useRef(new Set());
-  const isAuthed = !authState.authRequired || authState.authenticated;
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isAuthed) {
+      clearStoredMessages(sessionId);
+      setMessages([makeWelcomeMessage()]);
+      return;
+    }
+    saveStoredMessages(sessionId, messages);
+  }, [isAuthed, messages, sessionId]);
 
   const emotionMap = useMemo(
     () => Object.fromEntries(EMOTIONS.map((e) => [e.id, e])),
@@ -412,16 +490,19 @@ export default function AIChat() {
               sleeping: false
             }));
           }
-          refreshConnection({ full: false });
-
-          // Verify real ESP32 ACK lifecycle (never mark verified before device confirms)
+          // Verify real ESP32 ACK lifecycle (500ms interval, max ~8s; never claim executed before ACK)
           (async () => {
-            for (let attempt = 0; attempt < 10; attempt++) {
-              await new Promise((r) => setTimeout(r, 350));
+            const pollIntervalMs = 500;
+            const maxAttempts = 16;
+            for (let attempt = 0; attempt < maxAttempts; attempt++) {
+              await new Promise((r) => setTimeout(r, pollIntervalMs));
+              if (!isMountedRef.current) break;
               try {
-                const check = await fetchCommandById(lastCmd.id);
+                const check = await fetchCommandById(lastCmd.id, DEFAULT_DEVICE_ID, {
+                  refresh: attempt >= 1
+                });
                 const st = check?.command?.status;
-                if (st) {
+                if (st && isMountedRef.current) {
                   setMessages((prev) =>
                     prev.map((m) => (m.id === assistantId ? { ...m, commandStatus: st } : m))
                   );
@@ -451,14 +532,17 @@ export default function AIChat() {
           friendly = 'GEMINI_API_KEY is not configured in server/.env.';
           setAiStatus((prev) => ({ ...prev, checked: true, configured: false }));
         } else if (err.code === 'AI_RATE_LIMITED' || err.code === 'RATE_LIMITED' || err.status === 429) {
-          friendly = 'Rate limit reached — please wait a few seconds before sending another message.';
+          friendly = err.message || 'Gemini rate limit reached — please wait a few seconds before sending another message.';
+        } else if (err.code === 'AI_EMPTY_RESPONSE') {
+          friendly = 'CHITTI received an empty reply from Gemini. Please try sending that again.';
         } else if (err.code === 'TIMEOUT' || err.code === 'AI_TIMEOUT' || err.status === 504) {
           friendly = 'Gemini request timed out. Please try again.';
+        } else if (err.code === 'NETWORK_ERROR') {
+          friendly = 'Unable to reach CHITTI backend. Check your connection and try again.';
         } else if (err.status === 401) {
           friendly = 'Session expired. Unlock the dashboard above to continue chatting.';
         }
         setErrorBanner(friendly);
-        notify('error', 'AI Chat Error', friendly);
       } finally {
         setSending(false);
       }
@@ -727,6 +811,7 @@ export default function AIChat() {
       if (backendOnline && isAuthed) {
         await clearAiSession(sessionId);
       }
+      clearStoredMessages(sessionId);
       const freshId = `chitti-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
       try {
         sessionStorage.setItem(SESSION_STORAGE_KEY, freshId);

@@ -18,10 +18,11 @@ function createDashboardController({ deviceService, commandService, scheduleServ
     try {
       const deviceId = validateDeviceId(req.query.deviceId, config.defaultDeviceId);
       const light = req.query.light === '1' || req.query.includeSchedule === 'false';
+      const forceRefresh = req.query.refresh === '1';
       const [device, pendingCommands, recentCommands, schedule] = await Promise.all([
-        deviceService.getDeviceStatus(deviceId, { refresh: true }),
-        commandService.getPendingCommands(deviceId, { markDelivered: false, refresh: true }),
-        commandService.getRecentCommands(deviceId, light ? 10 : 20, { refresh: true }),
+        deviceService.getDeviceStatus(deviceId, { refresh: forceRefresh }),
+        commandService.getPendingCommands(deviceId, { markDelivered: false, refresh: forceRefresh }),
+        commandService.getRecentCommands(deviceId, light ? 10 : 20, { refresh: forceRefresh }),
         light ? Promise.resolve(null) : scheduleService.getScheduleSnapshot(deviceId)
       ]);
 
@@ -49,9 +50,10 @@ function createDashboardController({ deviceService, commandService, scheduleServ
   async function getCommands(req, res, next) {
     try {
       const deviceId = validateDeviceId(req.query.deviceId, config.defaultDeviceId);
+      const forceRefresh = req.query.refresh === '1';
       const [pending, recent] = await Promise.all([
-        commandService.getPendingCommands(deviceId, { markDelivered: false, refresh: true }),
-        commandService.getRecentCommands(deviceId, 30, { refresh: true })
+        commandService.getPendingCommands(deviceId, { markDelivered: false, refresh: forceRefresh }),
+        commandService.getRecentCommands(deviceId, 30, { refresh: forceRefresh })
       ]);
 
       res.json({

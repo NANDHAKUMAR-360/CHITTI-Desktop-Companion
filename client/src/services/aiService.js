@@ -19,7 +19,7 @@ export async function sendAiChat({
 }) {
   return apiRequest('/api/ai/chat', {
     method: 'POST',
-    timeoutMs: 18000,
+    timeoutMs: 25000,
     body: {
       message,
       sessionId,
@@ -34,14 +34,14 @@ export async function sendAiChat({
 export async function clearAiSession(sessionId) {
   return apiRequest(`/api/ai/session/${encodeURIComponent(sessionId)}`, {
     method: 'DELETE',
-    timeoutMs: 5000
+    timeoutMs: 8000
   });
 }
 
 export async function transcribeAiAudio({ audioBase64, mimeType = 'audio/webm', language = 'en-US' }) {
   return apiRequest('/api/ai/transcribe', {
     method: 'POST',
-    timeoutMs: 18000,
+    timeoutMs: 25000,
     body: {
       audioBase64,
       mimeType,
@@ -51,13 +51,13 @@ export async function transcribeAiAudio({ audioBase64, mimeType = 'audio/webm', 
 }
 
 export async function fetchProactiveState(deviceId = DEFAULT_DEVICE_ID) {
-  return apiRequest(`/api/ai/proactive?deviceId=${encodeURIComponent(deviceId)}`, { timeoutMs: 5000 });
+  return apiRequest(`/api/ai/proactive?deviceId=${encodeURIComponent(deviceId)}`, { timeoutMs: 10000 });
 }
 
 export async function updateProactiveSettings(patch, deviceId = DEFAULT_DEVICE_ID) {
   return apiRequest('/api/ai/proactive/settings', {
     method: 'PUT',
-    timeoutMs: 5000,
+    timeoutMs: 10000,
     body: {
       deviceId,
       ...patch
@@ -72,7 +72,7 @@ export async function checkProactiveMessage({
 } = {}) {
   return apiRequest('/api/ai/proactive/check', {
     method: 'POST',
-    timeoutMs: 5000,
+    timeoutMs: 10000,
     body: {
       deviceId,
       clientActive: Boolean(clientActive),

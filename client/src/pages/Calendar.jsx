@@ -93,6 +93,7 @@ export default function Calendar() {
   const {
     authState,
     backendOnline,
+    healthInfo,
     confirmedStatus,
     notify,
     triggerPage,
@@ -433,7 +434,15 @@ export default function Calendar() {
           Backend Persistence Active • Hardware Autonomous Sync Pending
         </div>
         <p className="mt-1 text-[11px] text-slate-400">
-          Events &amp; reminders persist in backend <code className="text-[#a8b6ff]">store.json</code> and fire via the backend scheduler into the ESP32 command queue (<code className="text-[#a8b6ff]">CUSTOM_TEXT</code>). Autonomous on-device NVS calendar storage requires a future firmware update.
+          Events &amp; reminders persist in backend{' '}
+          <code className="text-[#a8b6ff]">
+            {healthInfo?.storageType === 'supabase'
+              ? 'Supabase PostgreSQL'
+              : healthInfo?.storageType === 'json'
+                ? 'store.json'
+                : 'cloud/JSON storage'}
+          </code>{' '}
+          and fire via the backend scheduler into the ESP32 command queue (<code className="text-[#a8b6ff]">CUSTOM_TEXT</code>). Autonomous on-device NVS calendar storage requires a future firmware update.
         </p>
       </div>
 

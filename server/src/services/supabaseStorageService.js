@@ -479,14 +479,16 @@ class SupabaseStorageService {
 
   async upsertDevice(deviceId, updater) {
     return this.#serialized('devices', async () => {
-      const cachedCurrent = await this.getDevice(deviceId);
+      const hasCached = this.cache.devices.has(deviceId);
+      const cachedCurrent = hasCached ? structuredClone(this.cache.devices.get(deviceId)) : null;
       const candidate = updater(cachedCurrent ? structuredClone(cachedCurrent) : null);
       const lastFlush = this.lastDeviceCloudSyncAt.get(deviceId) || 0;
       const nowMs = this.nowFn();
-      const mustFlush = this.#significantDeviceChange(cachedCurrent, candidate) || (nowMs - lastFlush >= 2000);
+      const mustFlush = !hasCached || this.#significantDeviceChange(cachedCurrent, candidate) || (nowMs - lastFlush >= 2000);
 
       let updated = candidate;
       if (mustFlush) {
+        // Reconcile remote row once before flush (eliminates redundant pre-SELECT when TTL expired)
         const remoteCurrent = await this.getDevice(deviceId, {
           refresh: true,
           throwOnError: true,
@@ -624,6 +626,100 @@ class SupabaseStorageService {
       }
 
       return structuredClone(command);
+    });
+  }
+
+  async acknowledgeDeviceCommands(deviceId, commandIds, nowIso) {
+    return this.#serialized('commands', async () => {
+      const uniqueIds = [...new Set(commandIds || [])];
+      if (uniqueIds.length === 0) {
+        return { acknowledged: [], alreadyAcknowledged: [], notFound: [] };
+      }
+
+      // Fast targeted PK path for single-command ACK (avoids scanning all 100 command rows)
+      let matchedRows;
+      if (uniqueIds.length === 1) {
+        const targetId = uniqueIds[0];
+        const { data, error } = await measureAsync('db_read', () =>
+          this.client
+            .from('chitti_commands')
+            .select('*')
+            .eq('device_id', deviceId)
+            .eq('id', targetId)
+            .maybeSingle()
+        );
+        if (error) throw new Error(`Supabase acknowledge read error: ${error.message}`);
+        matchedRows = data ? [this.#mapCommandFromRow(data)] : [];
+      } else {
+        const allRemote = await this.getDeviceCommands(deviceId, {
+          refresh: true,
+          throwOnError: true,
+          forceRemote: true
+        });
+        const idSet = new Set(uniqueIds);
+        matchedRows = allRemote.filter((c) => idSet.has(c.id));
+      }
+
+      const byId = new Map(matchedRows.map((c) => [c.id, c]));
+      const acknowledged = [];
+      const alreadyAcknowledged = [];
+      const notFound = [];
+      const updatedCommands = [];
+
+      for (const id of uniqueIds) {
+        const existing = byId.get(id);
+        if (!existing || existing.deviceId !== deviceId) {
+          notFound.push(id);
+          continue;
+        }
+        if (existing.status === 'ACKNOWLEDGED') {
+          alreadyAcknowledged.push(id);
+          continue;
+        }
+        const acked = {
+          ...existing,
+          status: 'ACKNOWLEDGED',
+          acknowledgedAt: nowIso
+        };
+        acknowledged.push(id);
+        updatedCommands.push(acked);
+      }
+
+      if (updatedCommands.length > 0) {
+        const tableBuilder = this.client.from('chitti_commands');
+        if (typeof tableBuilder.update === 'function') {
+          const { error: updErr } = await measureAsync('db_write', () =>
+            this.client
+              .from('chitti_commands')
+              .update({
+                status: 'ACKNOWLEDGED',
+                acknowledged_at: nowIso
+              })
+              .eq('device_id', deviceId)
+              .in('id', acknowledged)
+              .neq('status', 'ACKNOWLEDGED')
+          );
+          if (updErr) throw new Error(`Supabase update ACK error: ${updErr.message}`);
+        } else {
+          const rows = updatedCommands.map((c) => this.#mapCommandToRow(c));
+          const { error: upErr } = await measureAsync('db_write', () =>
+            this.client
+              .from('chitti_commands')
+              .upsert(rows, { onConflict: 'id' })
+          );
+          if (upErr) throw new Error(`Supabase upsert ACK error: ${upErr.message}`);
+        }
+
+        if (this.cache.commands.has(deviceId)) {
+          const list = this.cache.commands.get(deviceId) || [];
+          const ackMap = new Map(updatedCommands.map((c) => [c.id, c]));
+          const nextList = list.map((c) => (ackMap.has(c.id) ? structuredClone(ackMap.get(c.id)) : c));
+          this.cache.commands.set(deviceId, nextList);
+          this.cacheFetchedAt.commands.set(deviceId, this.nowFn());
+        }
+      }
+
+      return { acknowledged, alreadyAcknowledged, notFound };
     });
   }
 

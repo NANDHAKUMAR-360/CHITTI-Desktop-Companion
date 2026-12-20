@@ -7,6 +7,9 @@ const MOOD_HINT_TO_FIRMWARE = {
   CALM: 'NEUTRAL',
   NEUTRAL: 'NEUTRAL',
   HAPPY: 'HAPPY',
+  LAUGH: 'HAPPY',
+  LAUGHING: 'HAPPY',
+  GIGGLING: 'HAPPY',
   PLAYFUL: 'HAPPY',
   EXCITED: 'EXCITED',
   CARING: 'HAPPY',
@@ -18,11 +21,19 @@ const MOOD_HINT_TO_FIRMWARE = {
   CURIOUS: 'CURIOUS',
   SURPRISED: 'SURPRISED',
   CONFUSED: 'CONFUSED',
+  SLEEP: 'SLEEPY',
   TIRED: 'SLEEPY',
   SLEEPY: 'SLEEPY',
   ANGRY: 'ANGRY',
   DIZZY: 'DIZZY'
 };
+
+function normalizeEmotionAlias(rawEmotion) {
+  if (typeof rawEmotion !== 'string') return 'NEUTRAL';
+  const upper = rawEmotion.trim().toUpperCase();
+  if (SUPPORTED_EMOTION_SET.has(upper)) return upper;
+  return MOOD_HINT_TO_FIRMWARE[upper] || 'NEUTRAL';
+}
 
 function normalizeMoodHint(rawHint, fallbackEmotion = 'NEUTRAL') {
   if (typeof rawHint !== 'string') return fallbackEmotion;
@@ -54,38 +65,45 @@ function createEmotionEngine({
 
   function inferContextualAdjustments({ userMessage = '', emotion, moodHint, recommendedPage }) {
     const lower = String(userMessage).toLowerCase();
-    let finalEmotion = SUPPORTED_EMOTION_SET.has(emotion) ? emotion : 'NEUTRAL';
+    let finalEmotion = normalizeEmotionAlias(emotion);
     let finalMoodHint = normalizeMoodHint(moodHint, finalEmotion);
+    if (finalEmotion === 'NEUTRAL' && finalMoodHint !== 'NEUTRAL' && MOOD_HINT_TO_FIRMWARE[finalMoodHint]) {
+      finalEmotion = MOOD_HINT_TO_FIRMWARE[finalMoodHint];
+    }
     let finalPage = normalizeRecommendedPage(recommendedPage);
 
-    // Guard clear conversational intent so keywords alone don't override meaning,
-    // while obvious emotional cues never downgrade into flat NEUTRAL.
+    const hasNegatedNegative = /\b(not|never|no|don'?t\s+feel)\s+(?:feeling\s+)?(sad|lonely|low|down|stressed|bad|tired)\b/.test(lower);
+
+    // Guard clear conversational intent so isolated or negated keywords never mis-trigger
     if (/\b(i love you|love you chitti|you'?re so cute|miss you)\b/.test(lower)) {
       if (finalEmotion === 'NEUTRAL' || finalEmotion === 'CURIOUS') {
         finalEmotion = 'LOVE';
         finalMoodHint = finalMoodHint === 'SHY' ? 'SHY' : 'AFFECTIONATE';
       }
-    } else if (/\b(won first|first prize|passed my|got selected|completed my project|good news|yay)\b/.test(lower)) {
+    } else if (/\b(won first|first prize|passed my|got selected|completed my project|good news)\b/.test(lower) && !/\b(wish|no|not)\b/.test(lower)) {
       if (finalEmotion === 'NEUTRAL' || finalEmotion === 'HAPPY') {
         finalEmotion = 'EXCITED';
         finalMoodHint = 'EXCITED';
       }
-    } else if (/\b(going to sleep|good\s*night|so sleepy|exhausted|feel sleepy)\b/.test(lower)) {
+    } else if (!hasNegatedNegative && /\b(i am going to sleep|i'?m going to sleep|good\s*night|so sleepy|exhausted|feel sleepy)\b/.test(lower)) {
       if (finalEmotion === 'NEUTRAL' || finalEmotion === 'SAD') {
         finalEmotion = 'SLEEPY';
         finalMoodHint = 'TIRED';
       }
-    } else if (/\b(feel lonely|feeling low|feeling down|really sad|had a bad day|stressed)\b/.test(lower)) {
+    } else if (!hasNegatedNegative && /\b(feel lonely|feeling low|feeling down|really sad|had a bad day|so stressed)\b/.test(lower)) {
       if (finalEmotion === 'NEUTRAL' || finalEmotion === 'EXCITED') {
         finalEmotion = 'SAD';
         finalMoodHint = 'COMFORTING';
       }
+    } else if (/\b(ha\s*ha+|lol|lmao|so funny|made me laugh)\b/.test(lower) && finalEmotion === 'NEUTRAL') {
+      finalEmotion = 'HAPPY';
+      finalMoodHint = 'LAUGH';
     }
 
     if (finalPage === 'NONE') {
       if (/\b(what time|current time|time now|what'?s the time)\b/.test(lower)) {
         finalPage = 'CLOCK';
-      } else if (/\b(how is the weather|what'?s the weather|temperature|raining|weather today)\b/.test(lower)) {
+      } else if (/\b(how is the weather|what'?s the weather|weather today)\b/.test(lower)) {
         finalPage = 'WEATHER';
       } else if (/\b(what'?s special today|today'?s date|special day|any festival today)\b/.test(lower)) {
         finalPage = 'TODAY';
@@ -214,6 +232,7 @@ function createEmotionEngine({
 
 module.exports = {
   createEmotionEngine,
+  normalizeEmotionAlias,
   normalizeMoodHint,
   normalizeRecommendedPage,
   MOOD_HINT_TO_FIRMWARE

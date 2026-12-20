@@ -13,6 +13,7 @@ import {
   Target,
   Workflow
 } from 'lucide-react';
+import { useChitti } from '../context/ChittiContext';
 
 function Section({ id, icon: Icon, title, children }) {
   return (
@@ -125,6 +126,9 @@ const HARDWARE_ITEMS = [
 ];
 
 export default function ProjectOverview() {
+  const { healthInfo } = useChitti();
+  const isSupabaseActive = healthInfo?.storageType === 'supabase';
+
   return (
     <div className="space-y-6">
       <div>
@@ -289,8 +293,18 @@ export default function ProjectOverview() {
           <div className="rounded-2xl border border-slate-800 bg-[#060a15] p-4 sm:col-span-2 lg:col-span-3">
             <h4 className="text-xs font-bold uppercase tracking-wider text-[#a8b6ff]">Database &amp; Storage</h4>
             <p className="mt-1.5 text-xs text-slate-300">
-              <strong>Currently Active:</strong> Persistent local JSON file storage (<code className="text-white">server/data/store.json</code>) saves device status, commands, calendar events, and reminders safely across restarts.{' '}
-              <strong>Supabase Readiness:</strong> A PostgreSQL schema, Row Level Security rules, and backend Supabase adapter are implemented and ready, but live cloud Supabase storage is not yet active until project credentials are added to <code className="text-white">server/.env</code>.
+              {isSupabaseActive ? (
+                <>
+                  <strong>Currently Active:</strong> Cloud <strong>Supabase PostgreSQL</strong> (Row Level Security enabled, backend service-role access) persists device telemetry, commands, calendar events, reminders, and companion settings across restarts, with JSON fallback (<code className="text-white">server/data/store.json</code>) supported for offline local runs.
+                </>
+              ) : (
+                <>
+                  <strong>Active Storage Adapter:</strong>{' '}
+                  {healthInfo?.storageType === 'json'
+                    ? 'Persistent local JSON file storage (server/data/store.json) with Supabase PostgreSQL cloud adapter available via STORAGE_BACKEND=supabase.'
+                    : 'Supports both Supabase PostgreSQL cloud persistence and local JSON fallback (server/data/store.json).'}
+                </>
+              )}
             </p>
           </div>
         </div>

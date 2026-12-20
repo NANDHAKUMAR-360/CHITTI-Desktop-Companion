@@ -5,6 +5,42 @@ const ACTION_TYPES = ['NONE', 'WAKE', 'SLEEP', 'EMOTION', 'PAGE', 'CUSTOM_TEXT']
 const SUPPORTED_PAGE_SET = new Set(VALID_PAGES.filter((p) => p !== 'FACE'));
 const DEFAULT_WAKE_OVERRIDE_MS = 10 * 60 * 1000;
 
+function hasNonDeviceWakeGuard(text) {
+  const lower = String(text || '').toLowerCase();
+  if (/\b(?:i|i'?m|i am|we|he|she|they|my\s+\w+)\s+(?:\w+\s+){0,2}(?:wake\s*up|waking\s*up|get\s*up|stay\s+awake)\b/i.test(lower)) {
+    return true;
+  }
+  if (/\b(?:wake\s*up|get\s*up)\s+(?:at|around|before|after|early|late)\b/i.test(lower)) {
+    return true;
+  }
+  if (/\b(?:don'?t|do\s+not|never)\s+(?:wake|get\s+up)\b/i.test(lower)) {
+    return true;
+  }
+  if (/\bi\s+(?:don'?t|didn'?t|do\s+not)\s+sleep\b/i.test(lower)) {
+    return true;
+  }
+  return false;
+}
+
+function hasNonDeviceSleepGuard(text) {
+  const lower = String(text || '').toLowerCase();
+  if (/\b(?:don'?t|do\s+not|never|not|thoongadha)\s+(?:go\s+to\s+)?sleep\b/i.test(lower)) {
+    return true;
+  }
+  if (/\b(?:i|i'?m|i am|we|my\s+\w+)\s+(?:\w+\s+){0,3}(?:need\s+(?:some\s+)?rest|take\s+(?:some\s+)?rest|going\s+to\s+sleep|want\s+to\s+sleep|tired|sleepy)\b/i.test(lower)) {
+    return true;
+  }
+  if (/\b(?:did\s+you|are\s+you|were\s+you)\s+sleep(?:ing)?\??\b/i.test(lower)) {
+    return true;
+  }
+  return false;
+}
+
+function hasNonClockTimeGuard(text) {
+  const lower = String(text || '').toLowerCase();
+  return /\b(?:last|next|that|this|first|one|every|some|any|long)\s+time\b/i.test(lower);
+}
+
 /**
  * Priority-ordered Physical Action Engine (Priority 1..5):
  *   1. Explicit user WAKE command
@@ -37,11 +73,31 @@ function createActionPlanner({ wakeOverrideDurationMs = DEFAULT_WAKE_OVERRIDE_MS
     let priorityTier = 4; // Default: contextual emotion / conversation
     let source = 'gemini_intent';
 
+    // Guard self-referential / non-device-directed phrases ("I wake up at 6", "I need rest", "Don't sleep")
+    const wakeGuarded = hasNonDeviceWakeGuard(userMessage);
+    const sleepGuarded = hasNonDeviceSleepGuard(userMessage);
+    const clockGuarded = hasNonClockTimeGuard(userMessage);
+
+    if (finalAction === 'WAKE' && wakeGuarded) {
+      finalAction = 'NONE';
+      explicitAction = false;
+      source = 'intent_guard:non_device_wake';
+    } else if (finalAction === 'SLEEP' && sleepGuarded) {
+      finalAction = 'NONE';
+      explicitAction = false;
+      source = 'intent_guard:non_device_sleep';
+    } else if (finalAction === 'PAGE' && targetPage === 'CLOCK' && clockGuarded) {
+      finalAction = 'NONE';
+      explicitAction = false;
+      targetPage = 'NONE';
+      source = 'intent_guard:non_clock_time';
+    }
+
     // Safety disambiguation using structured multilingual registry hints
-    const wakeHint = hints.find((h) => h.expectedAction === 'WAKE');
-    const sleepHint = hints.find((h) => h.expectedAction === 'SLEEP');
+    const wakeHint = wakeGuarded ? null : hints.find((h) => h.expectedAction === 'WAKE');
+    const sleepHint = sleepGuarded ? null : hints.find((h) => h.expectedAction === 'SLEEP');
     const explicitEmoHint = hints.find((h) => h.category === 'EXPLICIT_EMOTION');
-    const pageHint = hints.find((h) => h.expectedAction === 'PAGE');
+    const pageHint = hints.find((h) => h.expectedAction === 'PAGE' && !(h.expectedPage === 'CLOCK' && clockGuarded));
 
     if (wakeHint && finalAction === 'NONE') {
       finalAction = 'WAKE';
