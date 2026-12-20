@@ -147,6 +147,20 @@ const ROUTE_META = {
   DAILY_ASSISTANT: { label: 'Daily Assistant', cls: 'border-cyan-400/35 bg-cyan-500/10 text-cyan-200' }
 };
 
+function describeWeatherCodeClient(code) {
+  if (typeof code !== 'number' || !Number.isFinite(code)) return 'unknown';
+  if (code === 0) return 'Clear sky';
+  if (code <= 2) return 'Partly cloudy';
+  if (code === 3) return 'Cloudy';
+  if (code === 45 || code === 48) return 'Foggy';
+  if (code >= 51 && code <= 57) return 'Drizzle';
+  if (code >= 61 && code <= 67) return 'Rain';
+  if (code >= 71 && code <= 77) return 'Snow';
+  if (code >= 80 && code <= 82) return 'Showers';
+  if (code >= 95) return 'Thunderstorm';
+  return 'Cloudy';
+}
+
 function resolveTtsLang(responseLang, selectedVoiceLang) {
   if (responseLang === 'TAMIL') return 'ta-IN';
   if (responseLang === 'TANGLISH') return selectedVoiceLang === 'ta-IN' ? 'en-IN' : (selectedVoiceLang === 'en-US' ? 'en-IN' : selectedVoiceLang);
@@ -160,6 +174,7 @@ export default function AIChat() {
     backendOnline,
     deviceOnline,
     confirmedStatus,
+    lastSyncAt,
     capabilities,
     notify,
     setPreviewState,
@@ -250,47 +265,70 @@ export default function AIChat() {
   // Merge live hardware telemetry from ChittiContext without extra polling calls
   const liveContext = useMemo(() => {
     if (!contextSummary) return null;
+    const liveWeatherAvailable = Boolean(deviceOnline && confirmedStatus?.weatherOK && typeof confirmedStatus?.wxTemp === 'number');
     return {
       ...contextSummary,
       deviceOnline,
-      sleeping: confirmedStatus ? Boolean(confirmedStatus.sleeping) : contextSummary.sleeping,
-      emotion: confirmedStatus?.emotion || contextSummary.emotion,
+      sleeping: deviceOnline && confirmedStatus ? Boolean(confirmedStatus.sleeping) : false,
+      emotion: deviceOnline ? (confirmedStatus?.emotion || contextSummary.emotion) : 'NEUTRAL',
+      page: deviceOnline ? (confirmedStatus?.page || contextSummary.page) : 'FACE',
+      weather: liveWeatherAvailable
+        ? {
+            available: true,
+            stale: false,
+            tempC: Number(confirmedStatus.wxTemp.toFixed(1)),
+            condition: describeWeatherCodeClient(confirmedStatus.wxCode),
+            humidity: confirmedStatus.wxHumidity ?? null
+          }
+        : (contextSummary.weather ? { ...contextSummary.weather, available: false } : { available: false }),
       water: confirmedStatus
         ? { count: confirmedStatus.waterCount ?? contextSummary.water?.count ?? 0, goal: confirmedStatus.waterGoal ?? contextSummary.water?.goal ?? 8 }
         : contextSummary.water
     };
   }, [confirmedStatus, contextSummary, deviceOnline]);
 
-  // Load AI backend status & unified companion context once authenticated
+  // Load AI backend status once authenticated
   useEffect(() => {
     if (!backendOnline || !isAuthed) return undefined;
     let active = true;
-    Promise.all([
-      fetchAiStatus().catch(() => null),
-      fetchAiContext(DEFAULT_DEVICE_ID).catch(() => null)
-    ]).then(([statusRes, ctxRes]) => {
-      if (!active) return;
-      if (statusRes) {
-        setAiStatus({
-          checked: true,
-          configured: Boolean(statusRes.configured),
-          model: statusRes.model || 'gemini-2.5-flash'
-        });
-      } else {
-        setAiStatus((prev) => ({
-          ...prev,
-          checked: true,
-          configured: Boolean(capabilities?.geminiAiEnabled)
-        }));
-      }
-      if (ctxRes?.context) {
-        setContextSummary(ctxRes.context);
-      }
-    });
+    fetchAiStatus()
+      .catch(() => null)
+      .then((statusRes) => {
+        if (!active) return;
+        if (statusRes) {
+          setAiStatus({
+            checked: true,
+            configured: Boolean(statusRes.configured),
+            model: statusRes.model || 'gemini-2.5-flash'
+          });
+        } else {
+          setAiStatus((prev) => ({
+            ...prev,
+            checked: true,
+            configured: Boolean(capabilities?.geminiAiEnabled)
+          }));
+        }
+      });
     return () => {
       active = false;
     };
   }, [backendOnline, isAuthed, capabilities?.geminiAiEnabled]);
+
+  // Keep unified companion context synchronized with device online transitions and manual syncs
+  useEffect(() => {
+    if (!backendOnline || !isAuthed) return undefined;
+    let active = true;
+    fetchAiContext(DEFAULT_DEVICE_ID)
+      .catch(() => null)
+      .then((ctxRes) => {
+        if (active && ctxRes?.context) {
+          setContextSummary(ctxRes.context);
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [backendOnline, isAuthed, deviceOnline, confirmedStatus?.sleeping, confirmedStatus?.emotion, lastSyncAt]);
 
   useEffect(() => {
     listEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -387,7 +425,12 @@ export default function AIChat() {
         lang: resolveTtsLang(responseLang, voiceLang),
         onStart: () => setSpeakingMsgId(msgId),
         onEnd: () => setSpeakingMsgId((cur) => (cur === msgId ? null : cur)),
-        onError: () => setSpeakingMsgId((cur) => (cur === msgId ? null : cur))
+        onError: (err) => {
+          setSpeakingMsgId((cur) => (cur === msgId ? null : cur));
+          if (err?.message) {
+            setErrorBanner(`${err.message}. Check browser audio permissions or voice pack availability.`);
+          }
+        }
       });
     },
     [speakingMsgId, ttsSupported, voiceLang]

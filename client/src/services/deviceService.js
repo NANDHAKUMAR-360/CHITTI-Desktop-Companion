@@ -27,7 +27,12 @@ export async function logoutDashboard() {
   }
 }
 
-export async function fetchDashboardStatus(deviceId = DEFAULT_DEVICE_ID, timeoutMs = 10000, { light = false } = {}) {
+export async function fetchDashboardStatus(
+  deviceId = DEFAULT_DEVICE_ID,
+  timeoutMs = 10000,
+  { light = false, refresh = false } = {}
+) {
   const lightParam = light ? '&light=1' : '';
-  return apiRequest(`/api/dashboard/status?deviceId=${encodeURIComponent(deviceId)}${lightParam}`, { timeoutMs });
+  const refreshParam = refresh ? '&refresh=1' : '';
+  return apiRequest(`/api/dashboard/status?deviceId=${encodeURIComponent(deviceId)}${lightParam}${refreshParam}`, { timeoutMs });
 }

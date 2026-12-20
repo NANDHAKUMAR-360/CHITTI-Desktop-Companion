@@ -14,23 +14,29 @@ function createIpv4KeepAliveFetch() {
     family: 4
   });
 
-  return function ipv4Fetch(input, init = {}) {
+  function sendOnce(u, method, headers, body, signal) {
+    if (signal && signal.aborted) {
+      return Promise.reject(new Error('Request aborted'));
+    }
+
     return new Promise((resolve, reject) => {
-      const target = typeof input === 'string' ? input : input.url;
-      const u = new URL(target);
-
-      const headers = {};
-      if (init.headers) {
-        if (typeof init.headers.forEach === 'function') {
-          init.headers.forEach((v, k) => { headers[k] = v; });
-        } else if (Array.isArray(init.headers)) {
-          for (const [k, v] of init.headers) headers[k] = v;
-        } else {
-          Object.assign(headers, init.headers);
+      let settled = false;
+      let hardTimer = null;
+      let onAbort = null;
+      const done = (fn, val) => {
+        if (settled) return;
+        settled = true;
+        if (hardTimer) {
+          clearTimeout(hardTimer);
+          hardTimer = null;
         }
-      }
+        if (signal && onAbort) {
+          signal.removeEventListener('abort', onAbort);
+          onAbort = null;
+        }
+        fn(val);
+      };
 
-      const method = (init.method || 'GET').toUpperCase();
       const req = https.request({
         hostname: u.hostname,
         port: u.port || 443,
@@ -45,32 +51,60 @@ function createIpv4KeepAliveFetch() {
         res.on('end', () => {
           const buf = Buffer.concat(chunks);
           const noBodyStatus = res.statusCode === 204 || res.statusCode === 304 || method === 'HEAD';
-          resolve(new Response(noBodyStatus ? null : buf, {
+          done(resolve, new Response(noBodyStatus ? null : buf, {
             status: res.statusCode,
             statusText: res.statusMessage,
             headers: res.headers
           }));
         });
+        res.on('error', (err) => done(reject, err));
       });
 
-      if (init.signal) {
-        if (init.signal.aborted) {
-          req.destroy(new Error('Request aborted'));
-          return;
-        }
-        const onAbort = () => req.destroy(new Error('Request aborted'));
-        init.signal.addEventListener('abort', onAbort, { once: true });
-        req.on('close', () => init.signal.removeEventListener('abort', onAbort));
+      hardTimer = setTimeout(() => {
+        req.destroy(new Error('Supabase HTTPS request timeout'));
+      }, 12000);
+      if (hardTimer.unref) hardTimer.unref();
+
+      if (signal) {
+        onAbort = () => req.destroy(new Error('Request aborted'));
+        signal.addEventListener('abort', onAbort, { once: true });
       }
 
       req.on('timeout', () => req.destroy(new Error('Supabase HTTPS request timeout')));
-      req.on('error', reject);
+      req.on('error', (err) => done(reject, err));
 
-      if (init.body !== undefined && init.body !== null) {
-        req.write(typeof init.body === 'string' || Buffer.isBuffer(init.body) ? init.body : Buffer.from(init.body));
+      if (body !== undefined && body !== null) {
+        req.write(typeof body === 'string' || Buffer.isBuffer(body) ? body : Buffer.from(body));
       }
       req.end();
     });
+  }
+
+  return async function ipv4Fetch(input, init = {}) {
+    const target = typeof input === 'string' ? input : input.url;
+    const u = new URL(target);
+
+    const headers = {};
+    if (init.headers) {
+      if (typeof init.headers.forEach === 'function') {
+        init.headers.forEach((v, k) => { headers[k] = v; });
+      } else if (Array.isArray(init.headers)) {
+        for (const [k, v] of init.headers) headers[k] = v;
+      } else {
+        Object.assign(headers, init.headers);
+      }
+    }
+
+    const method = (init.method || 'GET').toUpperCase();
+    try {
+      return await sendOnce(u, method, headers, init.body, init.signal);
+    } catch (err) {
+      const transientReset = err && (err.code === 'ECONNRESET' || err.code === 'EPIPE' || /socket hang up/i.test(err.message));
+      if ((method === 'GET' || method === 'HEAD') && transientReset && !init.signal?.aborted) {
+        return sendOnce(u, method, headers, init.body, init.signal);
+      }
+      throw err;
+    }
   };
 }
 

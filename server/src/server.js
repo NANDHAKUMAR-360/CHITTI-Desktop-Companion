@@ -12,10 +12,55 @@ function applyHttpServerTimeouts(server, {
   return server;
 }
 
+let processHandlersRegistered = false;
+let activeServer = null;
+let activeScheduleService = null;
+let activeLogger = null;
+
 async function startServer() {
   const { app, config, logger, storage, scheduleService } = createApp();
   await storage.init();
-  await scheduleService.runSchedulerTick();
+  activeScheduleService = scheduleService;
+  activeLogger = logger;
+
+  if (!processHandlersRegistered) {
+    processHandlersRegistered = true;
+    process.on('unhandledRejection', (reason) => {
+      (activeLogger || console).error('Unhandled promise rejection (process kept alive)', {
+        error: reason && reason.message ? reason.message : String(reason)
+      });
+    });
+    process.on('uncaughtException', (err) => {
+      (activeLogger || logger).error('Fatal uncaught exception on server; shutting down for restart', {
+        error: err && err.message ? err.message : String(err),
+        code: err && err.code ? err.code : undefined
+      });
+      if (activeScheduleService) {
+        try {
+          activeScheduleService.stopScheduler();
+        } catch {}
+      }
+      if (activeServer) {
+        const forceExitTimer = setTimeout(() => process.exit(1), 1500);
+        if (forceExitTimer.unref) forceExitTimer.unref();
+        try {
+          activeServer.close(() => process.exit(1));
+        } catch {
+          process.exit(1);
+        }
+      } else {
+        process.exit(1);
+      }
+    });
+  }
+
+  try {
+    await scheduleService.runSchedulerTick();
+  } catch (err) {
+    logger.warn('Initial reminder scheduler tick deferred after transient failure', {
+      error: err && err.message ? err.message : String(err)
+    });
+  }
   scheduleService.startScheduler();
 
   const server = applyHttpServerTimeouts(
@@ -30,11 +75,13 @@ async function startServer() {
       });
     })
   );
+  activeServer = server;
 
   function shutdown(signal) {
     logger.info('Shutdown signal received', { signal });
     scheduleService.stopScheduler();
     server.close(() => {
+      if (activeServer === server) activeServer = null;
       logger.info('HTTP server closed');
       process.exit(0);
     });
