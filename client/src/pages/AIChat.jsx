@@ -989,12 +989,12 @@ export default function AIChat() {
   }
 
   return (
-    <div className="flex h-[calc(100dvh-13rem)] min-h-[440px] flex-col space-y-2.5 sm:space-y-3 lg:h-[calc(100dvh-8.25rem)]">
+    <div className="flex h-[calc(100dvh-10.75rem)] min-h-[460px] flex-col space-y-2.5 sm:h-[calc(100dvh-9.5rem)] sm:space-y-3 lg:h-[calc(100dvh-7.75rem)]">
       {/* Header & Controls */}
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div>
+      <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+        <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
-            <h2 className="text-lg font-bold text-white sm:text-xl">CHITTI AI Chat</h2>
+            <h2 className="text-lg font-bold tracking-wide text-white sm:text-xl">CHITTI AI Chat</h2>
             <span
               className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${
                 aiStatus.configured && backendOnline && isAuthed
@@ -1002,7 +1002,7 @@ export default function AIChat() {
                   : 'border-amber-400/35 bg-amber-500/12 text-amber-300'
               }`}
             >
-              <Sparkles className="h-3 w-3" />
+              <Sparkles className="h-3 w-3" aria-hidden="true" />
               {aiStatus.configured && backendOnline && isAuthed
                 ? `${aiStatus.model} • Ready`
                 : !backendOnline
@@ -1012,21 +1012,21 @@ export default function AIChat() {
                     : 'API Key Missing'}
             </span>
           </div>
-          <p className="mt-0.5 text-xs text-slate-400">
+          <p className="mt-0.5 truncate text-[11px] text-slate-400 sm:text-xs">
             Session <code className="text-[#a8b6ff]">{sessionId}</code> • Emotion-aware companion with time/weather context &amp; hybrid voice
           </p>
         </div>
 
         {/* Action Toggles */}
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
           {/* Voice Language */}
-          <label className="inline-flex items-center gap-1.5 rounded-xl border border-slate-800 bg-[#080e20] px-2.5 py-1.5 text-xs text-slate-300">
-            <Globe className="h-3.5 w-3.5 text-[#8b9dff]" />
+          <label className="inline-flex items-center gap-1.5 rounded-xl border border-slate-800 bg-[#080e20] px-2.5 py-1.5 text-[11px] text-slate-300 transition hover:border-slate-700 sm:text-xs">
+            <Globe className="h-3.5 w-3.5 text-[#8b9dff]" aria-hidden="true" />
             <select
               aria-label="Voice language"
               value={voiceLang}
               onChange={(e) => handleLanguageChange(e.target.value)}
-              className="bg-transparent text-xs text-slate-200 focus:outline-none"
+              className="bg-transparent text-[11px] text-slate-200 focus:outline-none sm:text-xs"
             >
               {VOICE_LANGUAGES.map((l) => (
                 <option key={l.code} value={l.code} className="bg-[#080e20] text-white">
@@ -1045,14 +1045,14 @@ export default function AIChat() {
                 setVoiceMode((m) => (m === 'webspeech' ? 'gemini' : 'webspeech'));
               }}
               title="Toggle between Browser Web Speech and Gemini Mic Fallback (ephemeral audio via GEMINI_API_KEY)"
-              className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-medium transition ${
+              className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-[11px] font-medium transition sm:text-xs ${
                 voiceMode === 'gemini'
                   ? 'border-sky-400/45 bg-sky-500/15 text-sky-200'
                   : 'border-slate-800 bg-[#080e20] text-slate-300 hover:border-slate-700'
               }`}
             >
-              <Mic className="h-3.5 w-3.5" />
-              <span>{voiceMode === 'gemini' ? 'Mic: Gemini Fallback' : 'Mic: Browser'}</span>
+              <Mic className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{voiceMode === 'gemini' ? 'Mic: Gemini' : 'Mic: Browser'}</span>
             </button>
           )}
 
@@ -1062,13 +1062,13 @@ export default function AIChat() {
             onClick={() => setPhysicalActionsEnabled((v) => !v)}
             aria-pressed={physicalActionsEnabled}
             title="Execute explicit Wake, Sleep, Emotion & Page requests on ESP32-S3"
-            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition ${
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-[11px] font-medium transition sm:px-3 sm:text-xs ${
               physicalActionsEnabled
                 ? 'border-emerald-400/50 bg-emerald-500/15 text-emerald-200'
                 : 'border-slate-800 bg-[#080e20] text-slate-400 hover:border-slate-700 hover:text-slate-200'
             }`}
           >
-            <Cpu className={`h-3.5 w-3.5 ${physicalActionsEnabled ? 'text-emerald-300' : 'text-slate-500'}`} />
+            <Cpu className={`h-3.5 w-3.5 ${physicalActionsEnabled ? 'text-emerald-300' : 'text-slate-500'}`} aria-hidden="true" />
             <span>Actions: {physicalActionsEnabled ? 'ON' : 'OFF'}</span>
             {physicalActionsEnabled && (
               <span
@@ -1085,13 +1085,13 @@ export default function AIChat() {
             onClick={() => setSyncEmotionToChitti((v) => !v)}
             aria-pressed={syncEmotionToChitti}
             title="Also sync passive conversational moods automatically to OLED"
-            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition ${
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-[11px] font-medium transition sm:px-3 sm:text-xs ${
               syncEmotionToChitti
                 ? 'border-[#8b9dff]/60 bg-[#5e72eb]/25 text-[#dbe4ff]'
                 : 'border-slate-800 bg-[#080e20] text-slate-400 hover:border-slate-700 hover:text-slate-200'
             }`}
           >
-            <Sparkles className={`h-3.5 w-3.5 ${syncEmotionToChitti ? 'text-[#8b9dff]' : 'text-slate-500'}`} />
+            <Sparkles className={`h-3.5 w-3.5 ${syncEmotionToChitti ? 'text-[#8b9dff]' : 'text-slate-500'}`} aria-hidden="true" />
             <span>Mood Sync: {syncEmotionToChitti ? 'ON' : 'OFF'}</span>
           </button>
 
@@ -1101,14 +1101,14 @@ export default function AIChat() {
               type="button"
               onClick={handleToggleMute}
               aria-pressed={!voiceMuted}
-              className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition ${
+              className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-[11px] font-medium transition sm:px-3 sm:text-xs ${
                 !voiceMuted
                   ? 'border-[#8b9dff]/40 bg-[#0d1633] text-[#dbe4ff]'
                   : 'border-slate-800 bg-[#080e20] text-slate-400 hover:text-slate-200'
               }`}
             >
-              {voiceMuted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5 text-[#8b9dff]" />}
-              <span>{voiceMuted ? 'Voice Muted' : 'Voice On'}</span>
+              {voiceMuted ? <VolumeX className="h-3.5 w-3.5" aria-hidden="true" /> : <Volume2 className="h-3.5 w-3.5 text-[#8b9dff]" aria-hidden="true" />}
+              <span>{voiceMuted ? 'Muted' : 'Voice On'}</span>
             </button>
           )}
 
@@ -1118,7 +1118,7 @@ export default function AIChat() {
             onClick={() => setShowProactivePanel((v) => !v)}
             aria-expanded={showProactivePanel}
             title="Configure proactive greetings, quiet hours, and browser alert permissions"
-            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition ${
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-[11px] font-medium transition sm:px-3 sm:text-xs ${
               proactiveStatus?.quietHoursActive
                 ? 'border-amber-400/40 bg-amber-500/12 text-amber-200'
                 : proactivePrefs?.enabled && !proactivePrefs?.paused
@@ -1127,9 +1127,9 @@ export default function AIChat() {
             }`}
           >
             {proactivePrefs?.enabled && !proactivePrefs?.paused ? (
-              <Bell className="h-3.5 w-3.5 text-[#8b9dff]" />
+              <Bell className="h-3.5 w-3.5 text-[#8b9dff]" aria-hidden="true" />
             ) : (
-              <BellOff className="h-3.5 w-3.5 text-slate-500" />
+              <BellOff className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
             )}
             <span>
               Check-Ins:{' '}
@@ -1148,9 +1148,10 @@ export default function AIChat() {
             type="button"
             onClick={handleClearChat}
             disabled={clearing || sending}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-800 bg-[#080e20] px-3 py-1.5 text-xs font-medium text-slate-300 transition hover:border-rose-400/40 hover:text-rose-200 disabled:opacity-40"
+            aria-label="Clear chat session"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-800 bg-[#080e20] px-2.5 py-1.5 text-[11px] font-medium text-slate-300 transition hover:border-rose-400/40 hover:text-rose-200 disabled:opacity-40 sm:px-3 sm:text-xs"
           >
-            <Trash2 className="h-3.5 w-3.5" />
+            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Clear</span>
           </button>
         </div>
@@ -1595,35 +1596,41 @@ export default function AIChat() {
           })}
 
           {messages.length === 1 && !sending && (
-            <div className="flex flex-wrap gap-2 pt-2">
-              {STARTER_PROMPTS.map((prompt) => (
-                <button
-                  key={prompt}
-                  type="button"
-                  onClick={() => submitMessage(prompt)}
-                  disabled={!backendOnline || !isAuthed}
-                  className="rounded-xl border border-slate-800 bg-[#070d1e] px-3 py-1.5 text-left text-xs text-slate-300 transition hover:border-[#8b9dff]/45 hover:text-white disabled:opacity-40"
-                >
-                  {prompt}
-                </button>
-              ))}
+            <div className="rounded-2xl border border-[#8b9dff]/15 bg-[#070c1b]/80 p-3">
+              <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#a8b6ff]">
+                <Sparkles className="h-3 w-3" aria-hidden="true" />
+                <span>Try Asking CHITTI</span>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {STARTER_PROMPTS.map((prompt) => (
+                  <button
+                    key={prompt}
+                    type="button"
+                    onClick={() => submitMessage(prompt)}
+                    disabled={!backendOnline || !isAuthed}
+                    className="rounded-xl border border-slate-800 bg-[#0a1228] px-3 py-1.5 text-left text-xs text-slate-200 transition hover:border-[#8b9dff]/50 hover:bg-[#121d3d] hover:text-white active:scale-[0.99] disabled:opacity-40"
+                  >
+                    {prompt}
+                  </button>
+                ))}
+              </div>
             </div>
           )}
 
           {sending && (
-            <div className="flex items-center gap-2 text-xs text-slate-400">
-              <div className="flex h-7 w-7 items-center justify-center rounded-xl border border-[#8b9dff]/30 bg-[#121c3b]">
-                <Bot className="h-3.5 w-3.5 text-[#8b9dff]" />
+            <div className="animate-chitti-fade-up flex items-center gap-2.5 text-xs text-slate-400" role="status" aria-live="polite">
+              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-[#8b9dff]/40 bg-[#121c3b] shadow-[0_0_16px_rgba(110,130,255,0.18)]">
+                <Bot className="h-4 w-4 text-[#a8b6ff]" aria-hidden="true" />
               </div>
-              <div className="flex items-center gap-2 rounded-2xl border border-slate-800 bg-[#080e20] px-3 py-2">
+              <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-[#8b9dff]/25 bg-[#080e20] px-3.5 py-2.5">
                 <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-[#8b9dff]" />
                 <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-[#8b9dff] [animation-delay:0.15s]" />
                 <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-[#8b9dff] [animation-delay:0.3s]" />
-                <span className="ml-1 text-[11px] text-slate-400">CHITTI is thinking...</span>
+                <span className="ml-1 text-[11px] font-medium text-slate-300">CHITTI is thinking...</span>
                 <button
                   type="button"
                   onClick={handleCancelSend}
-                  className="ml-1.5 rounded-lg border border-slate-700/80 bg-[#050811] px-2 py-0.5 text-[10px] text-slate-300 transition hover:border-slate-600 hover:text-white"
+                  className="ml-1.5 rounded-lg border border-slate-700/90 bg-[#050811] px-2.5 py-0.5 text-[10px] font-medium text-slate-300 transition hover:border-[#8b9dff]/40 hover:text-white"
                 >
                   Cancel
                 </button>
@@ -1656,7 +1663,7 @@ export default function AIChat() {
             aria-label={micPhase !== 'idle' ? 'Stop voice input' : 'Start voice input'}
             className={`inline-flex shrink-0 items-center gap-1.5 rounded-2xl border px-3 py-2.5 text-xs font-medium transition ${
               micPhase === 'listening' || micPhase === 'recording'
-                ? 'animate-pulse border-rose-400/70 bg-rose-500/20 text-rose-100 shadow-[0_0_16px_rgba(244,63,94,0.28)]'
+                ? 'animate-pulse border-rose-400/70 bg-rose-500/20 text-rose-100 shadow-[0_0_18px_rgba(244,63,94,0.32)]'
                 : micPhase === 'transcribing'
                   ? 'border-sky-400/60 bg-sky-500/15 text-sky-200'
                   : anyMicSupported
@@ -1665,19 +1672,20 @@ export default function AIChat() {
             }`}
           >
             {micPhase === 'transcribing' ? (
-              <Loader2 className="h-4 w-4 animate-spin" />
+              <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
             ) : micPhase === 'listening' || micPhase === 'recording' ? (
               <>
-                <MicOff className="h-4 w-4" />
-                {micPhase === 'recording' && <span>{recordSeconds}s Stop</span>}
+                <MicOff className="h-4 w-4" aria-hidden="true" />
+                {micPhase === 'recording' && <span className="tabular-nums">{recordSeconds}s Stop</span>}
               </>
             ) : (
-              <Mic className="h-4 w-4" />
+              <Mic className="h-4 w-4" aria-hidden="true" />
             )}
           </button>
 
           <input
             type="text"
+            aria-label="Message CHITTI AI"
             maxLength={1000}
             value={input}
             onChange={(e) => setInput(e.target.value)}
@@ -1698,10 +1706,11 @@ export default function AIChat() {
 
           <button
             type="submit"
+            aria-label={sending ? 'Sending message' : 'Send message'}
             disabled={!input.trim() || sending || !backendOnline || !isAuthed}
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-2xl bg-[#5e72eb] px-4 py-2.5 text-xs font-semibold text-white transition hover:bg-[#6f82f5] disabled:opacity-40"
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-2xl bg-[#5e72eb] px-4 py-2.5 text-xs font-semibold text-white transition hover:bg-[#6f82f5] active:scale-[0.98] disabled:opacity-40"
           >
-            {!isAuthed ? <Lock className="h-4 w-4" /> : <Send className="h-4 w-4" />}
+            {!isAuthed ? <Lock className="h-4 w-4" aria-hidden="true" /> : <Send className="h-4 w-4" aria-hidden="true" />}
             <span className="hidden sm:inline">{sending ? 'Sending' : 'Send'}</span>
           </button>
         </form>

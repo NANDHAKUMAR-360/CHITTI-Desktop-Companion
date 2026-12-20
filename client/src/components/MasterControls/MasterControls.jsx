@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Play,
   Square,
@@ -27,6 +27,15 @@ export default function MasterControls() {
   } = useChitti();
 
   const [showRebootModal, setShowRebootModal] = useState(false);
+
+  useEffect(() => {
+    if (!showRebootModal) return undefined;
+    function onKeyDown(e) {
+      if (e.key === 'Escape') setShowRebootModal(false);
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [showRebootModal]);
 
   const controls = [
     {
@@ -154,24 +163,34 @@ export default function MasterControls() {
       </div>
 
       {showRebootModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
-          <div className="chitti-glass w-full max-w-md rounded-3xl p-5">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="reboot-modal-title"
+          onClick={() => setShowRebootModal(false)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="chitti-glass animate-chitti-fade-up w-full max-w-md rounded-3xl p-5"
+          >
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-center gap-2.5">
                 <div className="rounded-xl bg-amber-500/15 p-2 text-amber-300">
-                  <AlertTriangle className="h-5 w-5" />
+                  <AlertTriangle className="h-5 w-5" aria-hidden="true" />
                 </div>
                 <div>
-                  <h4 className="text-sm font-semibold text-white">ESP32 Reboot Unavailable</h4>
+                  <h4 id="reboot-modal-title" className="text-sm font-semibold text-white">ESP32 Reboot Unavailable</h4>
                   <p className="text-xs text-slate-400">Requires Firmware Update (Stage 4+)</p>
                 </div>
               </div>
               <button
                 type="button"
+                aria-label="Close modal"
                 onClick={() => setShowRebootModal(false)}
-                className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
+                className="rounded-lg p-1 text-slate-400 transition hover:bg-slate-800 hover:text-white"
               >
-                <X className="h-4 w-4" />
+                <X className="h-4 w-4" aria-hidden="true" />
               </button>
             </div>
 

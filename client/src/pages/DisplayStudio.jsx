@@ -238,22 +238,24 @@ export default function DisplayStudio() {
             </button>
             <button
               type="button"
+              aria-pressed={introEnabled}
               onClick={() => setIntroEnabled(!introEnabled)}
-              className={`rounded-xl border px-3.5 py-2 text-xs font-medium ${
+              className={`rounded-xl border px-3.5 py-2 text-xs font-medium transition ${
                 introEnabled
                   ? 'border-emerald-500/35 bg-emerald-500/12 text-emerald-300'
-                  : 'border-slate-700 bg-[#070c1a] text-slate-400'
+                  : 'border-slate-700 bg-[#070c1a] text-slate-400 hover:border-slate-600 hover:text-slate-200'
               }`}
             >
               Website Intro: {introEnabled ? 'ON' : 'OFF'}
             </button>
             <button
               type="button"
+              aria-pressed={autoPlayIntro}
               onClick={() => setAutoPlayIntro(!autoPlayIntro)}
-              className={`rounded-xl border px-3.5 py-2 text-xs font-medium ${
+              className={`rounded-xl border px-3.5 py-2 text-xs font-medium transition ${
                 autoPlayIntro
                   ? 'border-[#8b9dff]/45 bg-[#8b9dff]/15 text-[#b9c5ff]'
-                  : 'border-slate-700 bg-[#070c1a] text-slate-400'
+                  : 'border-slate-700 bg-[#070c1a] text-slate-400 hover:border-slate-600 hover:text-slate-200'
               }`}
             >
               Auto-Play on Visit: {autoPlayIntro ? 'ON' : 'OFF'}
@@ -281,26 +283,28 @@ export default function DisplayStudio() {
           <div className="grid grid-cols-2 gap-3">
             <button
               type="button"
+              aria-pressed={!previewState.sleeping}
               onClick={triggerWake}
-              className={`flex items-center justify-center gap-2 rounded-2xl border py-3 text-xs font-semibold transition ${
+              className={`flex items-center justify-center gap-2 rounded-2xl border py-3 text-xs font-semibold transition active:scale-[0.99] ${
                 !previewState.sleeping
                   ? 'chitti-glow-ring border-[#8b9dff]/60 bg-[#141f42] text-white'
-                  : 'border-slate-800 bg-[#070c1a] text-slate-300 hover:border-[#8b9dff]/40'
+                  : 'border-slate-800 bg-[#070c1a] text-slate-300 hover:border-[#8b9dff]/40 hover:text-white'
               }`}
             >
-              <Sun className="h-4 w-4 text-amber-300" />
+              <Sun className="h-4 w-4 text-amber-300" aria-hidden="true" />
               Wake CHITTI
             </button>
             <button
               type="button"
+              aria-pressed={previewState.sleeping}
               onClick={triggerSleep}
-              className={`flex items-center justify-center gap-2 rounded-2xl border py-3 text-xs font-semibold transition ${
+              className={`flex items-center justify-center gap-2 rounded-2xl border py-3 text-xs font-semibold transition active:scale-[0.99] ${
                 previewState.sleeping
                   ? 'chitti-glow-ring border-[#8b9dff]/60 bg-[#141f42] text-white'
-                  : 'border-slate-800 bg-[#070c1a] text-slate-300 hover:border-[#8b9dff]/40'
+                  : 'border-slate-800 bg-[#070c1a] text-slate-300 hover:border-[#8b9dff]/40 hover:text-white'
               }`}
             >
-              <Moon className="h-4 w-4 text-[#8b9dff]" />
+              <Moon className="h-4 w-4 text-[#8b9dff]" aria-hidden="true" />
               Enter Sleep
             </button>
           </div>

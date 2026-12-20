@@ -224,12 +224,15 @@ export default function OLEDPreview({ compact = false }) {
   }, []);
 
   return (
-    <section className="chitti-glass rounded-3xl p-4 sm:p-6">
+    <section className="chitti-glass relative overflow-hidden rounded-3xl p-4 sm:p-6">
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-        <div>
+        <div className="min-w-0">
           <div className="flex items-center gap-2">
-            <Radio className={`h-4 w-4 ${deviceOnline ? 'text-emerald-400' : 'text-[#8b9dff]'}`} />
-            <h2 className="text-sm font-semibold tracking-wide text-white sm:text-base">
+            <Radio
+              className={`h-4 w-4 shrink-0 ${deviceOnline ? 'text-emerald-400' : 'text-[#8b9dff]'}`}
+              aria-hidden="true"
+            />
+            <h2 className="truncate text-sm font-semibold tracking-wide text-white sm:text-base">
               SH1106 128×64 OLED Display Preview
             </h2>
           </div>
@@ -243,10 +246,24 @@ export default function OLEDPreview({ compact = false }) {
       </div>
 
       {/* Physical OLED Bezel */}
-      <div className="mx-auto max-w-2xl rounded-2xl border border-slate-700/70 bg-gradient-to-b from-[#0f1629] to-[#070b14] p-3 shadow-[0_24px_60px_rgba(0,0,0,0.75)] sm:p-4">
+      <div
+        className={`mx-auto max-w-2xl rounded-2xl border bg-gradient-to-b from-[#10182d] to-[#060a14] p-2.5 transition-shadow duration-300 sm:p-4 ${
+          deviceOnline && !previewState.sleeping
+            ? 'border-[#8b9dff]/35 shadow-[0_24px_60px_rgba(0,0,0,0.75),0_0_40px_rgba(94,114,235,0.14)]'
+            : 'border-slate-700/70 shadow-[0_24px_60px_rgba(0,0,0,0.75)]'
+        }`}
+      >
         <div className="mb-2 flex items-center justify-between px-1 text-[10px] font-mono uppercase tracking-widest text-slate-500">
           <span>1.3&quot; OLED • I2C 0x3C</span>
-          <span>128 × 64 PX</span>
+          <span className="flex items-center gap-1.5">
+            <span
+              className={`h-1.5 w-1.5 rounded-full ${
+                deviceOnline ? 'bg-emerald-400' : 'bg-slate-600'
+              }`}
+              aria-hidden="true"
+            />
+            <span>128 × 64 PX</span>
+          </span>
         </div>
 
         <div className="relative overflow-hidden rounded-xl border border-[#8b9dff]/25 bg-[#02040a] shadow-inner">
@@ -254,11 +271,15 @@ export default function OLEDPreview({ compact = false }) {
             ref={canvasRef}
             width={OLED_W * SCALE}
             height={OLED_H * SCALE}
+            role="img"
+            aria-label={`CHITTI 128 by 64 OLED preview displaying ${
+              previewState.sleeping ? 'sleeping eyes' : `${previewState.emotion || 'NEUTRAL'} on page ${previewState.page || 'FACE'}`
+            }`}
             style={{ imageRendering: 'pixelated' }}
             className="block aspect-[2/1] w-full"
           />
-          <div className="oled-scanlines pointer-events-none absolute inset-0" />
-          <div className="pointer-events-none absolute inset-0 bg-gradient-to-tr from-transparent via-white/[0.02] to-[#8b9dff]/[0.05]" />
+          <div className="oled-scanlines pointer-events-none absolute inset-0" aria-hidden="true" />
+          <div className="pointer-events-none absolute inset-0 bg-gradient-to-tr from-transparent via-white/[0.02] to-[#8b9dff]/[0.05]" aria-hidden="true" />
         </div>
       </div>
 
@@ -274,11 +295,11 @@ export default function OLEDPreview({ compact = false }) {
 
         return (
           <div className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-            <div className="rounded-2xl border border-slate-800/90 bg-[#070c1a]/90 px-3.5 py-2.5 transition hover:border-slate-700">
-              <div className="text-[11px] uppercase tracking-wider text-slate-400">Preview State</div>
-              <div className="mt-0.5 flex flex-wrap items-center gap-2 text-sm font-medium text-[#b9c5ff]">
+            <div className="rounded-2xl border border-slate-800/90 bg-[#070c1a]/90 px-3.5 py-2.5 transition hover:border-[#8b9dff]/25">
+              <div className="text-[10px] font-medium uppercase tracking-wider text-slate-400">Preview State</div>
+              <div className="mt-1 flex flex-wrap items-center gap-2 text-sm font-medium text-[#b9c5ff]">
                 <span
-                  className="h-2 w-2 rounded-full"
+                  className="h-2 w-2 shrink-0 rounded-full"
                   style={{ backgroundColor: previewEmoMeta?.accent || '#8b9dff' }}
                 />
                 <span>{previewState.sleeping ? 'Sleeping' : (previewEmoMeta?.label || previewEmotionId)}</span>
@@ -287,8 +308,8 @@ export default function OLEDPreview({ compact = false }) {
               </div>
             </div>
 
-            <div className="rounded-2xl border border-slate-800/90 bg-[#070c1a]/90 px-3.5 py-2.5 transition hover:border-slate-700">
-              <div className="flex items-center justify-between text-[11px] uppercase tracking-wider text-slate-400">
+            <div className="rounded-2xl border border-slate-800/90 bg-[#070c1a]/90 px-3.5 py-2.5 transition hover:border-[#8b9dff]/25">
+              <div className="flex items-center justify-between text-[10px] font-medium uppercase tracking-wider text-slate-400">
                 <span>Confirmed Device State</span>
                 {deviceOnline && confirmedStatus?.nightNow && (
                   <span className="rounded bg-indigo-500/15 px-1.5 py-0.5 text-[9px] font-semibold text-indigo-300">
@@ -296,12 +317,12 @@ export default function OLEDPreview({ compact = false }) {
                   </span>
                 )}
               </div>
-              <div className="mt-0.5 flex flex-wrap items-center gap-2 text-sm font-medium text-white">
+              <div className="mt-1 flex flex-wrap items-center gap-2 text-sm font-medium text-white">
                 {deviceOnline && confirmedStatus ? (
                   <>
-                    <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
+                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" aria-hidden="true" />
                     <span
-                      className="h-2 w-2 rounded-full"
+                      className="h-2 w-2 shrink-0 rounded-full"
                       style={{ backgroundColor: confirmedEmoMeta?.accent || '#8b9dff' }}
                     />
                     <span>{confirmedStatus.sleeping ? 'Sleeping' : (confirmedEmoMeta?.label || confirmedEmotionId)}</span>
@@ -309,16 +330,16 @@ export default function OLEDPreview({ compact = false }) {
                   </>
                 ) : (
                   <>
-                    <WifiOff className="h-3.5 w-3.5 text-slate-500" />
+                    <WifiOff className="h-3.5 w-3.5 shrink-0 text-slate-500" aria-hidden="true" />
                     <span className="text-slate-400">Offline (Unconfirmed)</span>
                   </>
                 )}
               </div>
             </div>
 
-            <div className="rounded-2xl border border-slate-800/90 bg-[#070c1a]/90 px-3.5 py-2.5 transition hover:border-slate-700">
-              <div className="text-[11px] uppercase tracking-wider text-slate-400">Command Sync</div>
-              <div className="mt-0.5 truncate text-xs font-medium text-slate-200" title={syncTracker.label}>
+            <div className="rounded-2xl border border-slate-800/90 bg-[#070c1a]/90 px-3.5 py-2.5 transition hover:border-[#8b9dff]/25">
+              <div className="text-[10px] font-medium uppercase tracking-wider text-slate-400">Command Sync</div>
+              <div className="mt-1 truncate text-xs font-medium text-slate-200" title={syncTracker.label}>
                 {backendOnline ? syncTracker.label : 'Backend unreachable — Simulation'}
               </div>
             </div>
