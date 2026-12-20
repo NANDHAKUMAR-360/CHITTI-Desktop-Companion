@@ -106,6 +106,9 @@ function parseModelOutput(rawText) {
     };
   } catch (err) {
     if (err instanceof AppError) throw err;
+    if (cleaned.startsWith('{') || cleaned.startsWith('[')) {
+      throw new AppError(502, 'AI_MALFORMED_RESPONSE', 'Gemini returned a malformed JSON response');
+    }
     // Fallback if model returned plain text instead of JSON
     return {
       reply: cleaned.slice(0, 1200),
@@ -147,9 +150,14 @@ function classifyGeminiError(err) {
   return new AppError(502, 'AI_UPSTREAM_ERROR', 'Gemini AI service is temporarily unavailable');
 }
 
+function normalizeChatMessage(message) {
+  return String(message ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
 function createGeminiService({ config, logger, aiClientFactory = null }) {
   const sessions = new Map();
   const sessionLanguages = new Map();
+  const inFlightChats = new Map();
   let client = null;
 
   function isConfigured() {
@@ -191,6 +199,12 @@ function createGeminiService({ config, logger, aiClientFactory = null }) {
 
   function clearSession(sessionId) {
     sessionLanguages.delete(sessionId);
+    const sid = String(sessionId ?? 'default');
+    for (const key of inFlightChats.keys()) {
+      if (JSON.parse(key)[0] === sid) {
+        inFlightChats.delete(key);
+      }
+    }
     return sessions.delete(sessionId);
   }
 
@@ -205,155 +219,179 @@ function createGeminiService({ config, logger, aiClientFactory = null }) {
   }
 
   async function chat({ message, sessionId = 'default', contextBlock = '', preferredLanguage = null }) {
-    const ai = getClient();
-    const history = getOrCreateHistory(sessionId);
-    const maxItems = (config.geminiMaxHistoryTurns || 12) * 2;
-
-    const localDetectedLang = detectMessageLanguage(message);
-    const explicitLangOverride = preferredLanguage || detectExplicitLanguagePreference(message);
-    if (explicitLangOverride) {
-      sessionLanguages.set(sessionId, explicitLangOverride);
-    } else if (!sessionLanguages.has(sessionId) || localDetectedLang !== 'ENGLISH') {
-      sessionLanguages.set(sessionId, localDetectedLang);
+    const normalizedMessage = normalizeChatMessage(message);
+    const dedupeKey = JSON.stringify([String(sessionId ?? 'default'), normalizedMessage]);
+    if (inFlightChats.has(dedupeKey)) {
+      return inFlightChats.get(dedupeKey);
     }
-    const targetReplyLang = explicitLangOverride || sessionLanguages.get(sessionId) || localDetectedLang;
 
-    const contents = [
-      ...history.slice(-maxItems),
-      { role: 'user', parts: [{ text: message }] }
-    ];
+    let settled = false;
+    let trackedPromise;
 
-    const langDirective = `Language Context: detectedInput=${localDetectedLang}, preferredSessionLanguage=${targetReplyLang}. Respond naturally in ${targetReplyLang}.`;
-    const fullSystemInstruction = contextBlock
-      ? `${CHITTI_SYSTEM_INSTRUCTION}\n\n${langDirective}\n\n[LIVE CONTEXT]\n${contextBlock}`
-      : `${CHITTI_SYSTEM_INSTRUCTION}\n\n${langDirective}`;
+    const executeChat = async () => {
+      try {
+        const ai = getClient();
+        const history = getOrCreateHistory(sessionId);
+        const maxItems = (config.geminiMaxHistoryTurns || 12) * 2;
 
-    const startedAt = Date.now();
-    const abortController = new AbortController();
-    let timerId = null;
-
-    try {
-      const timeoutPromise = new Promise((_, reject) => {
-        timerId = setTimeout(() => {
-          abortController.abort();
-          reject(new AppError(504, 'AI_TIMEOUT', `Gemini request timed out after ${config.geminiTimeoutMs}ms`));
-        }, config.geminiTimeoutMs);
-      });
-
-      const callGenerate = () => ai.models.generateContent({
-        model: config.geminiModel,
-        contents,
-        config: {
-          abortSignal: abortController.signal,
-          systemInstruction: fullSystemInstruction,
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              reply: { type: Type.STRING, description: 'Natural conversational response as CHITTI.' },
-              detectedLanguage: { type: Type.STRING, enum: LANGUAGES },
-              responseLanguage: { type: Type.STRING, enum: LANGUAGES },
-              actionType: { type: Type.STRING, enum: ACTION_TYPES },
-              explicitAction: { type: Type.BOOLEAN },
-              emotion: {
-                type: Type.STRING,
-                enum: VALID_EMOTIONS,
-                description: 'Suggested firmware-supported CHITTI OLED emotion.'
-              },
-              moodHint: {
-                type: Type.STRING,
-                enum: MOOD_HINTS,
-                description: 'Nuanced conversational mood cue.'
-              },
-              shouldExpressEmotion: {
-                type: Type.BOOLEAN,
-                description: 'True when an expressive OLED emotion reaction fits naturally.'
-              },
-              recommendedPage: {
-                type: Type.STRING,
-                enum: RECOMMENDED_PAGES,
-                description: 'OLED utility page if user explicitly asked about time, weather, today, or water.'
-              }
-            },
-            required: ['reply', 'emotion', 'shouldExpressEmotion', 'actionType', 'explicitAction']
-          }
+        const localDetectedLang = detectMessageLanguage(message);
+        const explicitLangOverride = preferredLanguage || detectExplicitLanguagePreference(message);
+        if (explicitLangOverride) {
+          sessionLanguages.set(sessionId, explicitLangOverride);
+        } else if (!sessionLanguages.has(sessionId) || localDetectedLang !== 'ENGLISH') {
+          sessionLanguages.set(sessionId, localDetectedLang);
         }
-      });
+        const targetReplyLang = explicitLangOverride || sessionLanguages.get(sessionId) || localDetectedLang;
 
-      const generateWithTransientRetry = async () => {
+        const contents = [
+          ...history.slice(-maxItems),
+          { role: 'user', parts: [{ text: message }] }
+        ];
+
+        const langDirective = `Language Context: detectedInput=${localDetectedLang}, preferredSessionLanguage=${targetReplyLang}. Respond naturally in ${targetReplyLang}.`;
+        const fullSystemInstruction = contextBlock
+          ? `${CHITTI_SYSTEM_INSTRUCTION}\n\n${langDirective}\n\n[LIVE CONTEXT]\n${contextBlock}`
+          : `${CHITTI_SYSTEM_INSTRUCTION}\n\n${langDirective}`;
+
+        const startedAt = Date.now();
+        const abortController = new AbortController();
+        let timerId = null;
+
         try {
-          return await callGenerate();
-        } catch (err) {
-          if (abortController.signal.aborted) throw err;
-          const mapped = classifyGeminiError(err);
-          const remainingMs = config.geminiTimeoutMs - (Date.now() - startedAt);
-          if (mapped.code === 'AI_UPSTREAM_ERROR' && remainingMs > 250) {
-            await new Promise((r) => setTimeout(r, 60));
-            if (abortController.signal.aborted) throw err;
-            return callGenerate();
+          const timeoutPromise = new Promise((_, reject) => {
+            timerId = setTimeout(() => {
+              abortController.abort();
+              reject(new AppError(504, 'AI_TIMEOUT', `Gemini request timed out after ${config.geminiTimeoutMs}ms`));
+            }, config.geminiTimeoutMs);
+          });
+
+          const callGenerate = () => ai.models.generateContent({
+            model: config.geminiModel,
+            contents,
+            config: {
+              abortSignal: abortController.signal,
+              systemInstruction: fullSystemInstruction,
+              responseMimeType: 'application/json',
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  reply: { type: Type.STRING, description: 'Natural conversational response as CHITTI.' },
+                  detectedLanguage: { type: Type.STRING, enum: LANGUAGES },
+                  responseLanguage: { type: Type.STRING, enum: LANGUAGES },
+                  actionType: { type: Type.STRING, enum: ACTION_TYPES },
+                  explicitAction: { type: Type.BOOLEAN },
+                  emotion: {
+                    type: Type.STRING,
+                    enum: VALID_EMOTIONS,
+                    description: 'Suggested firmware-supported CHITTI OLED emotion.'
+                  },
+                  moodHint: {
+                    type: Type.STRING,
+                    enum: MOOD_HINTS,
+                    description: 'Nuanced conversational mood cue.'
+                  },
+                  shouldExpressEmotion: {
+                    type: Type.BOOLEAN,
+                    description: 'True when an expressive OLED emotion reaction fits naturally.'
+                  },
+                  recommendedPage: {
+                    type: Type.STRING,
+                    enum: RECOMMENDED_PAGES,
+                    description: 'OLED utility page if user explicitly asked about time, weather, today, or water.'
+                  }
+                },
+                required: ['reply', 'emotion', 'shouldExpressEmotion', 'actionType', 'explicitAction']
+              }
+            }
+          });
+
+          const generateWithTransientRetry = async () => {
+            try {
+              return await callGenerate();
+            } catch (err) {
+              if (abortController.signal.aborted) throw err;
+              const mapped = classifyGeminiError(err);
+              const remainingMs = config.geminiTimeoutMs - (Date.now() - startedAt);
+              if (mapped.code === 'AI_UPSTREAM_ERROR' && remainingMs > 250) {
+                await new Promise((r) => setTimeout(r, 60));
+                if (abortController.signal.aborted) throw err;
+                return callGenerate();
+              }
+              throw err;
+            }
+          };
+
+          const response = await Promise.race([generateWithTransientRetry(), timeoutPromise]);
+          const rawText = typeof response?.text === 'function' ? response.text() : response?.text;
+          const result = parseModelOutput(rawText);
+          const detectedLanguage = result.detectedLanguage || localDetectedLang;
+          const responseLanguage = result.responseLanguage || targetReplyLang;
+
+          // Store compact clean turns in session history (avoid bloating history with action flags or ephemeral context)
+          history.push({ role: 'user', parts: [{ text: message }] });
+          history.push({
+            role: 'model',
+            parts: [{
+              text: JSON.stringify({
+                reply: result.reply,
+                responseLanguage,
+                emotion: result.emotion
+              })
+            }]
+          });
+          if (history.length > maxItems) {
+            history.splice(0, history.length - maxItems);
           }
-          throw err;
-        }
-      };
 
-      const response = await Promise.race([generateWithTransientRetry(), timeoutPromise]);
-      const rawText = typeof response?.text === 'function' ? response.text() : response?.text;
-      const result = parseModelOutput(rawText);
-      const detectedLanguage = result.detectedLanguage || localDetectedLang;
-      const responseLanguage = result.responseLanguage || targetReplyLang;
-
-      // Store compact clean turns in session history (avoid bloating history with action flags or ephemeral context)
-      history.push({ role: 'user', parts: [{ text: message }] });
-      history.push({
-        role: 'model',
-        parts: [{
-          text: JSON.stringify({
-            reply: result.reply,
+          const latencyMs = Date.now() - startedAt;
+          logger.info('Gemini chat completed', {
+            sessionId,
+            model: config.geminiModel,
+            detectedLanguage,
             responseLanguage,
-            emotion: result.emotion
-          })
-        }]
-      });
-      if (history.length > maxItems) {
-        history.splice(0, history.length - maxItems);
+            actionType: result.actionType,
+            explicitAction: result.explicitAction,
+            emotion: result.emotion,
+            moodHint: result.moodHint,
+            shouldExpressEmotion: result.shouldExpressEmotion,
+            recommendedPage: result.recommendedPage,
+            replyLength: result.reply.length,
+            latencyMs
+          });
+
+          return {
+            ...result,
+            detectedLanguage,
+            responseLanguage,
+            sessionPreferredLanguage: sessionLanguages.get(sessionId) || responseLanguage,
+            sessionId,
+            model: config.geminiModel,
+            latencyMs
+          };
+        } catch (err) {
+          const mapped = classifyGeminiError(err);
+          logger.warn('Gemini chat error', {
+            sessionId,
+            code: mapped.code,
+            statusCode: mapped.statusCode
+          });
+          throw mapped;
+        } finally {
+          if (timerId) clearTimeout(timerId);
+        }
+      } finally {
+        settled = true;
+        if (trackedPromise && inFlightChats.get(dedupeKey) === trackedPromise) {
+          inFlightChats.delete(dedupeKey);
+        }
       }
+    };
 
-      const latencyMs = Date.now() - startedAt;
-      logger.info('Gemini chat completed', {
-        sessionId,
-        model: config.geminiModel,
-        detectedLanguage,
-        responseLanguage,
-        actionType: result.actionType,
-        explicitAction: result.explicitAction,
-        emotion: result.emotion,
-        moodHint: result.moodHint,
-        shouldExpressEmotion: result.shouldExpressEmotion,
-        recommendedPage: result.recommendedPage,
-        replyLength: result.reply.length,
-        latencyMs
-      });
-
-      return {
-        ...result,
-        detectedLanguage,
-        responseLanguage,
-        sessionPreferredLanguage: sessionLanguages.get(sessionId) || responseLanguage,
-        sessionId,
-        model: config.geminiModel,
-        latencyMs
-      };
-    } catch (err) {
-      const mapped = classifyGeminiError(err);
-      logger.warn('Gemini chat error', {
-        sessionId,
-        code: mapped.code,
-        statusCode: mapped.statusCode
-      });
-      throw mapped;
-    } finally {
-      if (timerId) clearTimeout(timerId);
+    trackedPromise = executeChat();
+    if (!settled) {
+      inFlightChats.set(dedupeKey, trackedPromise);
     }
+    return trackedPromise;
   }
 
   /**
@@ -408,17 +446,32 @@ function createGeminiService({ config, logger, aiClientFactory = null }) {
 
       const response = await Promise.race([generatePromise, timeoutPromise]);
       const rawText = typeof response?.text === 'function' ? response.text() : response?.text;
+      const cleaned = typeof rawText === 'string' ? rawText.trim() : '';
       let transcript = '';
       let detectedLanguage = language;
 
-      try {
-        const parsed = JSON.parse((rawText || '').trim());
-        transcript = typeof parsed?.transcript === 'string' ? parsed.transcript.trim() : '';
-        if (typeof parsed?.detectedLanguage === 'string' && parsed.detectedLanguage.trim()) {
-          detectedLanguage = parsed.detectedLanguage.trim();
+      if (cleaned) {
+        let parsed = null;
+        let parsedAsJson = false;
+        try {
+          parsed = JSON.parse(cleaned);
+          parsedAsJson = true;
+        } catch {
+          if (cleaned.startsWith('{') || cleaned.startsWith('[')) {
+            throw new AppError(502, 'AI_MALFORMED_RESPONSE', 'Gemini returned an invalid transcription response');
+          }
+          transcript = cleaned;
         }
-      } catch {
-        transcript = typeof rawText === 'string' ? rawText.trim() : '';
+
+        if (parsedAsJson) {
+          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || typeof parsed.transcript !== 'string') {
+            throw new AppError(502, 'AI_MALFORMED_RESPONSE', 'Gemini returned an invalid transcription response');
+          }
+          transcript = parsed.transcript.trim();
+          if (typeof parsed.detectedLanguage === 'string' && parsed.detectedLanguage.trim()) {
+            detectedLanguage = parsed.detectedLanguage.trim();
+          }
+        }
       }
 
       const latencyMs = Date.now() - startedAt;

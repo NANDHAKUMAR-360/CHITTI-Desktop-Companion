@@ -227,7 +227,9 @@ export async function startMediaRecording({ maxDurationMs = 30000, onAutoStop } 
     }
   };
 
+  let resolveCompletion;
   const completionPromise = new Promise((resolve, reject) => {
+    resolveCompletion = resolve;
     recorder.onerror = () => {
       releaseTracks();
       reject(new Error('Microphone recording failed.'));
@@ -263,9 +265,11 @@ export async function startMediaRecording({ maxDurationMs = 30000, onAutoStop } 
         recorder.stop();
       } else {
         releaseTracks();
+        resolveCompletion({ audioBase64: '', mimeType: (mimeType || 'audio/webm').split(';')[0], durationMs: Date.now() - startedAt });
       }
     } catch {
       releaseTracks();
+      resolveCompletion({ audioBase64: '', mimeType: (mimeType || 'audio/webm').split(';')[0], durationMs: Date.now() - startedAt });
     }
     return completionPromise;
   };
