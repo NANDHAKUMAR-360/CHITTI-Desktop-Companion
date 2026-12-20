@@ -1,10 +1,22 @@
 import { useState } from 'react';
-import { Eraser, History, Moon, Send, Sparkles, Sun, Type } from 'lucide-react';
+import {
+  AlignCenter,
+  AlignLeft,
+  AlignRight,
+  Eraser,
+  History,
+  Moon,
+  Send,
+  Sparkles,
+  Sun,
+  Type
+} from 'lucide-react';
 import OLEDPreview from '../components/OLEDPreview/OLEDPreview';
 import EmotionSelector from '../components/EmotionSelector/EmotionSelector';
 import AnimationControls from '../components/AnimationControls/AnimationControls';
 import MasterControls from '../components/MasterControls/MasterControls';
 import { useChitti } from '../context/ChittiContext';
+import { TEXT_ALIGN_OPTIONS, TEXT_SIZE_OPTIONS } from '../utils/constants';
 import { wrapOledLines } from '../utils/oledRenderer';
 
 export default function DisplayStudio() {
@@ -16,6 +28,10 @@ export default function DisplayStudio() {
     triggerWake,
     triggerSleep,
     textHistory,
+    displayTextAlign,
+    setDisplayTextAlign,
+    displayTextSize,
+    setDisplayTextSize,
     introEnabled,
     setIntroEnabled,
     autoPlayIntro,
@@ -28,16 +44,27 @@ export default function DisplayStudio() {
   const [text, setText] = useState('Hello! I am CHITTI.');
   const [durationMs, setDurationMs] = useState(6000);
 
-  const maxLines = title.trim() ? 4 : 5;
-  const { lines: wrappedLines, truncated: willTruncate } = wrapOledLines(text, maxLines, 20);
+  const sizeMeta = TEXT_SIZE_OPTIONS.find((s) => s.id === displayTextSize) || TEXT_SIZE_OPTIONS[1];
+  const maxLines = title.trim() ? sizeMeta.maxLinesTitle : sizeMeta.maxLinesNoTitle;
+  const { lines: wrappedLines, truncated: willTruncate } = wrapOledLines(text, maxLines, sizeMeta.maxChars, {
+    textSize: displayTextSize,
+    hasTitle: Boolean(title.trim()),
+    applyEllipsis: true
+  });
 
   function handleSendText(e) {
     e.preventDefault();
     if (!text.trim()) return;
-    sendDisplayText({ title: title.trim(), text: text.trim(), durationMs });
+    sendDisplayText({
+      title: title.trim(),
+      text: text.trim(),
+      durationMs,
+      align: displayTextAlign,
+      textSize: displayTextSize
+    });
   }
 
-  function handleLocalTextPreview(nextTitle, nextText) {
+  function handleLocalTextPreview(nextTitle, nextText, nextAlign = displayTextAlign, nextSize = displayTextSize) {
     setTitle(nextTitle);
     setText(nextText);
     setPreviewState((prev) => ({
@@ -45,8 +72,20 @@ export default function DisplayStudio() {
       page: 'CUSTOM_TEXT',
       sleeping: false,
       customTitle: nextTitle,
-      customText: nextText
+      customText: nextText,
+      customAlign: nextAlign,
+      customSize: nextSize
     }));
+  }
+
+  function handleSelectAlign(nextAlign) {
+    setDisplayTextAlign(nextAlign);
+    handleLocalTextPreview(title, text, nextAlign, displayTextSize);
+  }
+
+  function handleSelectSize(nextSize) {
+    setDisplayTextSize(nextSize);
+    handleLocalTextPreview(title, text, displayTextAlign, nextSize);
   }
 
   return (
@@ -80,7 +119,7 @@ export default function DisplayStudio() {
             <div>
               <h3 className="text-sm font-semibold text-white sm:text-base">Custom OLED Text Studio</h3>
               <p className="text-xs text-slate-400">
-                Matches firmware <code className="text-[#a8b6ff]">PAGE_CUSTOM_TEXT</code> (23-char title, 127-char wrapped body)
+                Customize alignment, font size, header, and wrapped message for CHITTI&apos;s 128×64 display
               </p>
             </div>
           </div>
@@ -128,6 +167,58 @@ export default function DisplayStudio() {
               )}
             </div>
 
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div>
+                <div className="mb-1 text-[11px] font-medium text-slate-400">Text Alignment</div>
+                <div className="grid grid-cols-3 gap-1 rounded-xl border border-slate-800 bg-[#060a15] p-1">
+                  {TEXT_ALIGN_OPTIONS.map((opt) => {
+                    const active = displayTextAlign === opt.id;
+                    const Icon = opt.id === 'CENTER' ? AlignCenter : opt.id === 'RIGHT' ? AlignRight : AlignLeft;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => handleSelectAlign(opt.id)}
+                        className={`inline-flex items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-[11px] font-medium transition ${
+                          active
+                            ? 'bg-[#5e72eb] text-white shadow'
+                            : 'text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>{opt.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
+                <div className="mb-1 text-[11px] font-medium text-slate-400">Font Size &amp; Zoom</div>
+                <div className="grid grid-cols-4 gap-1 rounded-xl border border-slate-800 bg-[#060a15] p-1">
+                  {TEXT_SIZE_OPTIONS.map((opt) => {
+                    const active = displayTextSize === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => handleSelectSize(opt.id)}
+                        className={`rounded-lg px-1.5 py-1.5 text-[10px] font-medium transition sm:text-[11px] ${
+                          active
+                            ? 'bg-[#5e72eb] text-white shadow'
+                            : 'text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        {opt.label.replace(' / Max', '')}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
             <div className="flex flex-wrap items-center gap-2">
               <select
                 value={durationMs}
@@ -163,8 +254,9 @@ export default function DisplayStudio() {
           {/* Line wrap inspection + recent text history */}
           <div className="space-y-3">
             <div className="rounded-2xl border border-slate-800 bg-[#060a15] p-3.5">
-              <div className="mb-2 text-[11px] font-medium uppercase tracking-wider text-slate-400">
-                Firmware Line-Wrap Preview (6×10 Font)
+              <div className="mb-2 flex items-center justify-between text-[11px] font-medium uppercase tracking-wider text-slate-400">
+                <span>Firmware Line-Wrap ({sizeMeta.label} • {displayTextAlign})</span>
+                <span className="text-[10px] text-slate-500">max {sizeMeta.maxChars} chars/line</span>
               </div>
               <div className="space-y-1 font-mono text-xs text-[#dbe4ff]">
                 {title.trim() && (
@@ -176,7 +268,16 @@ export default function DisplayStudio() {
                   <div className="text-slate-600">(Empty message)</div>
                 ) : (
                   wrappedLines.map((line, i) => (
-                    <div key={`${i}-${line}`} className="truncate">
+                    <div
+                      key={`${i}-${line}`}
+                      className={`truncate ${
+                        displayTextAlign === 'CENTER'
+                          ? 'text-center'
+                          : displayTextAlign === 'RIGHT'
+                            ? 'text-right'
+                            : 'text-left'
+                      }`}
+                    >
                       <span className="mr-2 text-slate-600">{i + 1}:</span>
                       {line}
                     </div>
@@ -198,7 +299,11 @@ export default function DisplayStudio() {
                     <button
                       key={item.id}
                       type="button"
-                      onClick={() => handleLocalTextPreview(item.title, item.text)}
+                      onClick={() => {
+                        if (item.align) setDisplayTextAlign(item.align);
+                        if (item.textSize) setDisplayTextSize(item.textSize);
+                        handleLocalTextPreview(item.title, item.text, item.align || displayTextAlign, item.textSize || displayTextSize);
+                      }}
                       className="max-w-full truncate rounded-xl border border-slate-800 bg-[#0c1326] px-2.5 py-1 text-[11px] text-slate-300 transition hover:border-[#8b9dff]/40 hover:text-white"
                     >
                       {item.text}

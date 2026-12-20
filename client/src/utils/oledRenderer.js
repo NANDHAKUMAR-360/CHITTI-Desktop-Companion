@@ -1,4 +1,6 @@
 // Faithful 2x scaled (256x128 logical -> 128x64 SH1106) renderer matching chitti_ai.ino
+import { classifyWmoCode } from './weather.js';
+
 export const OLED_W = 128;
 export const OLED_H = 64;
 export const SCALE = 2;
@@ -294,8 +296,113 @@ export function drawParticlesCanvas(ctx, particles, fgColor) {
   }
 }
 
-export function wrapOledLines(text, maxLines = 4, maxChars = 20) {
+let _measureCtx = null;
+
+function getMeasureContext() {
+  if (_measureCtx) return _measureCtx;
+  if (typeof document !== 'undefined') {
+    const c = document.createElement('canvas');
+    _measureCtx = c.getContext('2d');
+    return _measureCtx;
+  }
+  return null;
+}
+
+export function getCustomTextSpec(hasTitle = false, textSize = 'MEDIUM') {
+  const size = String(textSize || 'MEDIUM').toUpperCase();
+  if (size === 'SMALL') {
+    return {
+      size,
+      fontCss: `${8 * SCALE}px monospace`,
+      lineHeight: 9,
+      maxChars: 24,
+      maxLines: hasTitle ? 5 : 6,
+      startY: hasTitle ? 23 : 10,
+      maxPxWidth: 120,
+      approxCharPx: 5
+    };
+  }
+  if (size === 'LARGE') {
+    return {
+      size,
+      fontCss: `bold ${10.5 * SCALE}px "Helvetica Neue", Helvetica, Arial, sans-serif`,
+      lineHeight: 14,
+      maxChars: 16,
+      maxLines: hasTitle ? 3 : 4,
+      startY: hasTitle ? 27 : 15,
+      maxPxWidth: 120,
+      approxCharPx: 7.5
+    };
+  }
+  if (size === 'XLARGE') {
+    return {
+      size,
+      fontCss: `bold ${14.5 * SCALE}px "Helvetica Neue", Helvetica, Arial, sans-serif`,
+      lineHeight: 19,
+      maxChars: 12,
+      maxLines: hasTitle ? 2 : 3,
+      startY: hasTitle ? 33 : 20,
+      maxPxWidth: 120,
+      approxCharPx: 10.5
+    };
+  }
+  return {
+    size: 'MEDIUM',
+    fontCss: `${9.5 * SCALE}px monospace`,
+    lineHeight: 11,
+    maxChars: 20,
+    maxLines: hasTitle ? 4 : 5,
+    startY: hasTitle ? 25 : 13,
+    maxPxWidth: 120,
+    approxCharPx: 6
+  };
+}
+
+function measureLogicalOledWidth(str, spec, ctxOverride = null) {
+  if (!str) return 0;
+  const ctx = ctxOverride || getMeasureContext();
+  if (ctx) {
+    ctx.font = spec.fontCss;
+    return ctx.measureText(str).width / SCALE;
+  }
+  // Deterministic fallback when no DOM canvas exists (e.g. Node unit tests)
+  let px = 0;
+  for (const ch of str) {
+    if (spec.size === 'LARGE' || spec.size === 'XLARGE') {
+      const wide = /[MWQG@#%&]/.test(ch);
+      const upper = /[A-Z]/.test(ch);
+      const narrow = /[iljtfrI1!.,:;'| ]/.test(ch);
+      const factor = wide ? 1.32 : (upper ? 1.12 : (narrow ? 0.55 : 0.92));
+      px += spec.approxCharPx * factor;
+    } else {
+      px += spec.approxCharPx;
+    }
+  }
+  return px;
+}
+
+function truncateLineWithEllipsis(line, spec, ctxOverride = null) {
+  const dotsW = measureLogicalOledWidth('...', spec, ctxOverride);
+  let trimmed = String(line || '');
+  while (trimmed.length > 0 && measureLogicalOledWidth(trimmed, spec, ctxOverride) + dotsW > spec.maxPxWidth) {
+    trimmed = trimmed.slice(0, -1);
+  }
+  trimmed = trimmed.replace(/\s+$/g, '');
+  if (!trimmed) return '...';
+  return `${trimmed}...`;
+}
+
+export function wrapOledLines(text, maxLines = 4, maxChars = 20, options = {}) {
   if (!text) return { lines: [], truncated: false };
+  const spec = getCustomTextSpec(Boolean(options?.hasTitle), options?.textSize || 'MEDIUM');
+  const effMaxLines = maxLines || spec.maxLines;
+  const effMaxChars = maxChars || spec.maxChars;
+  const maxPxWidth = options?.maxPxWidth ?? spec.maxPxWidth;
+  const ctxOverride = options?.ctx || null;
+
+  const fits = (cand) =>
+    cand.length <= effMaxChars && measureLogicalOledWidth(cand, spec, ctxOverride) <= maxPxWidth;
+
   const allLines = [];
   const paragraphs = text.split('\n');
   for (const para of paragraphs) {
@@ -307,31 +414,47 @@ export function wrapOledLines(text, maxLines = 4, maxChars = 20) {
     let cur = '';
     for (const word of words) {
       const next = cur ? `${cur} ${word}` : word;
-      if (next.length <= maxChars) {
+      if (fits(next)) {
         cur = next;
       } else {
         if (cur) allLines.push(cur);
-        cur = word.length > maxChars ? word.slice(0, maxChars) : word;
+        if (fits(word)) {
+          cur = word;
+        } else {
+          // Character-by-character split matching firmware wrapReminderLines() on long unbroken words
+          let rem = word;
+          while (rem.length > 0) {
+            let take = 1;
+            while (take < rem.length && fits(rem.slice(0, take + 1))) {
+              take += 1;
+            }
+            allLines.push(rem.slice(0, take));
+            rem = rem.slice(take);
+          }
+          cur = '';
+        }
       }
     }
     if (cur) allLines.push(cur);
   }
-  const truncated = allLines.length > maxLines;
+
+  const truncated = allLines.length > effMaxLines;
+  const sliced = allLines.slice(0, effMaxLines);
+  if (truncated && options?.applyEllipsis && sliced.length > 0) {
+    sliced[sliced.length - 1] = truncateLineWithEllipsis(sliced[sliced.length - 1], spec, ctxOverride);
+  }
   return {
-    lines: allLines.slice(0, maxLines),
+    lines: sliced,
     truncated
   };
 }
 
-export function drawCustomTextFrame(ctx, title, body, fgColor, bgColor) {
+export function drawCustomTextFrame(ctx, title, body, fgColor, bgColor, options = {}) {
   ctx.fillStyle = bgColor;
   ctx.fillRect(0, 0, OLED_W * SCALE, OLED_H * SCALE);
   ctx.fillStyle = fgColor;
 
   const hasTitle = Boolean(title && title.trim());
-  const maxLines = hasTitle ? 4 : 5;
-  let y = hasTitle ? 25 : 13;
-
   if (hasTitle) {
     ctx.font = `bold ${8 * SCALE}px sans-serif`;
     ctx.textAlign = 'center';
@@ -340,16 +463,107 @@ export function drawCustomTextFrame(ctx, title, body, fgColor, bgColor) {
     ctx.fillRect(6 * SCALE, 13 * SCALE, 116 * SCALE, SCALE);
   }
 
-  const { lines, truncated } = wrapOledLines(body, maxLines, 20);
-  ctx.font = `${9 * SCALE}px monospace`;
-  ctx.textAlign = 'left';
-  for (let i = 0; i < lines.length; i += 1) {
-    let line = lines[i];
-    if (i === maxLines - 1 && truncated) {
-      line = `${line.slice(0, 17)}...`;
+  const align = String(options?.align || 'LEFT').toUpperCase();
+  const size = String(options?.textSize || 'MEDIUM').toUpperCase();
+  const spec = getCustomTextSpec(hasTitle, size);
+
+  const { lines } = wrapOledLines(body, spec.maxLines, spec.maxChars, {
+    textSize: size,
+    hasTitle,
+    ctx,
+    maxPxWidth: spec.maxPxWidth,
+    applyEllipsis: true
+  });
+
+  const availTop = hasTitle ? 16 : 2;
+  const availH = 64 - availTop;
+  let y = spec.startY;
+  if (lines.length > 0 && (align === 'CENTER' || size === 'LARGE' || size === 'XLARGE')) {
+    const totalH = lines.length * spec.lineHeight;
+    if (totalH < availH) {
+      y = availTop + (availH - totalH) / 2 + spec.lineHeight - 2;
     }
-    ctx.fillText(line, 4 * SCALE, y * SCALE);
-    y += 11;
+  }
+
+  ctx.font = spec.fontCss;
+  let x = 4;
+  if (align === 'CENTER') {
+    ctx.textAlign = 'center';
+    x = 64;
+  } else if (align === 'RIGHT') {
+    ctx.textAlign = 'right';
+    x = 124;
+  } else {
+    ctx.textAlign = 'left';
+    x = 4;
+  }
+
+  for (let i = 0; i < lines.length; i += 1) {
+    ctx.fillText(lines[i], x * SCALE, y * SCALE);
+    y += spec.lineHeight;
+  }
+}
+
+function drawOledLine(ctx, x1, y1, x2, y2) {
+  ctx.beginPath();
+  ctx.moveTo(x1 * SCALE, y1 * SCALE);
+  ctx.lineTo(x2 * SCALE, y2 * SCALE);
+  ctx.stroke();
+}
+
+function drawOledSun(ctx, cx, cy) {
+  drawDisc(ctx, cx, cy, 7);
+  for (let i = 0; i < 8; i += 1) {
+    const a = (i * Math.PI) / 4;
+    drawOledLine(ctx, cx + Math.cos(a) * 10, cy + Math.sin(a) * 10, cx + Math.cos(a) * 14, cy + Math.sin(a) * 14);
+  }
+}
+
+function drawOledCloud(ctx, cx, cy) {
+  drawDisc(ctx, cx - 8, cy + 3, 6);
+  drawDisc(ctx, cx, cy - 3, 8);
+  drawDisc(ctx, cx + 9, cy + 3, 6);
+  ctx.fillRect((cx - 8) * SCALE, (cy + 3) * SCALE, 18 * SCALE, 6 * SCALE);
+}
+
+function drawWeatherIconCanvas(ctx, cx, cy, category) {
+  if (category === 'CLEAR') {
+    drawOledSun(ctx, cx, cy);
+  } else if (category === 'MAINLY_CLEAR' || category === 'PARTLY_CLOUDY') {
+    drawDisc(ctx, cx - 9, cy - 7, 5);
+    drawOledLine(ctx, cx - 9, cy - 15, cx - 9, cy - 13);
+    drawOledLine(ctx, cx - 17, cy - 7, cx - 15, cy - 7);
+    drawOledLine(ctx, cx - 15, cy - 13, cx - 13, cy - 11);
+    drawOledLine(ctx, cx - 3, cy - 13, cx - 5, cy - 11);
+    drawOledCloud(ctx, cx + 2, cy + 2);
+  } else if (category === 'FOG') {
+    ctx.fillRect((cx - 11) * SCALE, (cy - 6) * SCALE, 22 * SCALE, SCALE);
+    ctx.fillRect((cx - 13) * SCALE, (cy - 2) * SCALE, 26 * SCALE, SCALE);
+    ctx.fillRect((cx - 10) * SCALE, (cy + 2) * SCALE, 20 * SCALE, SCALE);
+    ctx.fillRect((cx - 12) * SCALE, (cy + 6) * SCALE, 24 * SCALE, SCALE);
+  } else if (category === 'DRIZZLE') {
+    drawOledCloud(ctx, cx, cy - 4);
+    drawDisc(ctx, cx - 6, cy + 10, 1);
+    drawDisc(ctx, cx, cy + 12, 1);
+    drawDisc(ctx, cx + 6, cy + 10, 1);
+  } else if (category === 'SNOW') {
+    drawOledCloud(ctx, cx, cy - 4);
+    drawOledLine(ctx, cx - 7, cy + 9, cx - 5, cy + 11);
+    drawOledLine(ctx, cx - 5, cy + 9, cx - 7, cy + 11);
+    drawOledLine(ctx, cx + 5, cy + 9, cx + 7, cy + 11);
+    drawOledLine(ctx, cx + 7, cy + 9, cx + 5, cy + 11);
+  } else if (category === 'THUNDERSTORM') {
+    drawOledCloud(ctx, cx, cy - 4);
+    drawOledLine(ctx, cx + 1, cy + 6, cx - 3, cy + 11);
+    drawOledLine(ctx, cx - 3, cy + 11, cx + 2, cy + 11);
+    drawOledLine(ctx, cx + 2, cy + 11, cx - 2, cy + 16);
+  } else if (category === 'RAIN') {
+    drawOledCloud(ctx, cx, cy - 4);
+    drawOledLine(ctx, cx - 6, cy + 8, cx - 8, cy + 13);
+    drawOledLine(ctx, cx, cy + 8, cx - 2, cy + 13);
+    drawOledLine(ctx, cx + 6, cy + 8, cx + 4, cy + 13);
+  } else {
+    drawOledCloud(ctx, cx, cy);
   }
 }
 
@@ -387,14 +601,17 @@ export function drawInfoPageFrame(ctx, page, status, fgColor, bgColor, now) {
       ctx.fillText(status ? 'Weather loading' : 'Awaiting ESP32 Weather', 64 * SCALE, 36 * SCALE);
       return;
     }
-    drawDisc(ctx, 22, 20, 7);
+    const wmo = classifyWmoCode(status.wxCode);
+    drawWeatherIconCanvas(ctx, 22, 20, wmo.category);
     ctx.font = `bold ${22 * SCALE}px monospace`;
     ctx.textAlign = 'left';
     ctx.fillText(`${Math.round(status.wxTemp)}°C`, 50 * SCALE, 32 * SCALE);
     ctx.fillRect(6 * SCALE, 40 * SCALE, 116 * SCALE, SCALE);
-    ctx.font = `${9 * SCALE}px monospace`;
+    ctx.font = `bold ${9 * SCALE}px sans-serif`;
     ctx.textAlign = 'center';
-    ctx.fillText(`Humidity ${status.wxHumidity ?? '--'}%`, 64 * SCALE, 58 * SCALE);
+    ctx.fillText(wmo.condition, 64 * SCALE, 53 * SCALE);
+    ctx.font = `${6 * SCALE}px monospace`;
+    ctx.fillText(`Humidity ${status.wxHumidity ?? '--'}%`, 64 * SCALE, 62 * SCALE);
     return;
   }
 

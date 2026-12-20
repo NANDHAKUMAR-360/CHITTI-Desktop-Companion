@@ -1,4 +1,28 @@
+const { classifyWeatherCode } = require('./companionContext');
+
 function createDeviceService({ storage, config, logger }) {
+  function buildWeatherSummary(online, status) {
+    if (!online || !status?.weatherOK || typeof status?.wxTemp !== 'number') {
+      return {
+        available: false,
+        code: null,
+        condition: null,
+        category: 'UNKNOWN',
+        tempC: null,
+        humidity: null
+      };
+    }
+    const wmo = classifyWeatherCode(status.wxCode);
+    return {
+      available: true,
+      code: wmo.code,
+      condition: wmo.condition,
+      category: wmo.category,
+      tempC: status.wxTemp,
+      humidity: status.wxHumidity ?? null
+    };
+  }
+
   function formatDeviceView(deviceId, record) {
     const now = Date.now();
     if (!record) {
@@ -6,27 +30,41 @@ function createDeviceService({ storage, config, logger }) {
         deviceId,
         registered: false,
         online: false,
+        connectivity: 'UNKNOWN',
+        oledState: 'UNKNOWN',
+        lastReportedOledState: 'UNKNOWN',
+        freshness: 'UNKNOWN',
         lastSeenAt: null,
         statusAgeMs: null,
         offlineThresholdMs: config.deviceOfflineThresholdMs,
         pollingIntervalMs: config.pollingIntervalMs,
+        weather: buildWeatherSummary(false, null),
         status: null
       };
     }
 
     const statusAgeMs = Math.max(0, now - record.lastSeenMs);
     const online = statusAgeMs <= config.deviceOfflineThresholdMs;
+    const hasSleepBool = Boolean(record.status && typeof record.status.sleeping === 'boolean');
+    const lastReportedOledState = hasSleepBool
+      ? (record.status.sleeping ? 'SLEEPING' : 'AWAKE')
+      : 'UNKNOWN';
 
     return {
       deviceId,
       registered: true,
       online,
+      connectivity: online ? 'ONLINE' : 'OFFLINE',
+      oledState: online ? lastReportedOledState : 'UNKNOWN',
+      lastReportedOledState,
+      freshness: online ? 'CURRENT' : 'STALE',
       lastSeenAt: record.lastSeenAt,
       firstSeenAt: record.firstSeenAt,
       statusAgeMs,
       offlineThresholdMs: config.deviceOfflineThresholdMs,
       pollingIntervalMs: config.pollingIntervalMs,
       heartbeatCount: record.heartbeatCount,
+      weather: buildWeatherSummary(online, record.status),
       status: record.status
     };
   }

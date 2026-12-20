@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  AlarmClock,
   Bell,
   CalendarDays,
   ChevronLeft,
@@ -7,14 +8,18 @@ import {
   Clock,
   Droplets,
   Edit3,
-  Info,
   Plus,
   Search,
+  Sparkles,
   Trash2,
   X
 } from 'lucide-react';
 import { useChitti } from '../context/ChittiContext';
-import { getFirmwareOccasionsForDate } from '../utils/constants';
+import {
+  ANIMATION_PRESETS,
+  defaultAnimPresetForCategory,
+  getFirmwareOccasionsForDate
+} from '../utils/constants';
 import {
   createCalendarEvent,
   createReminder,
@@ -34,11 +39,23 @@ const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
 const EVENT_TYPES = [
   { id: 'BIRTHDAY', label: 'Birthday', dot: 'bg-pink-400' },
+  { id: 'WEDDING', label: 'Wedding', dot: 'bg-rose-400' },
   { id: 'ANNIVERSARY', label: 'Anniversary', dot: 'bg-rose-400' },
   { id: 'FESTIVAL', label: 'Festival', dot: 'bg-amber-400' },
   { id: 'SPECIAL_OCCASION', label: 'Special Occasion', dot: 'bg-[#8b9dff]' },
+  { id: 'ALARM', label: 'Smart Alarm', dot: 'bg-orange-400' },
   { id: 'PERSONAL', label: 'Personal Event', dot: 'bg-emerald-400' },
   { id: 'CUSTOM', label: 'Custom Event', dot: 'bg-sky-400' }
+];
+
+const REMINDER_CATEGORIES = [
+  { id: 'CUSTOM', label: 'General Reminder' },
+  { id: 'ALARM', label: 'Smart Alarm' },
+  { id: 'BIRTHDAY', label: 'Birthday' },
+  { id: 'WEDDING', label: 'Wedding / Anniversary' },
+  { id: 'FESTIVAL', label: 'Festival' },
+  { id: 'OCCASION', label: 'Special Occasion' },
+  { id: 'WATER', label: 'Water Reminder' }
 ];
 
 const REMINDER_TYPES = [
@@ -46,9 +63,14 @@ const REMINDER_TYPES = [
   { id: 'HOURLY', label: 'Hourly Recurring' },
   { id: 'DAILY', label: 'Daily Recurring' },
   { id: 'WEEKLY', label: 'Weekly Recurring' },
-  { id: 'YEARLY_BIRTHDAY', label: 'Yearly Birthday' },
+  { id: 'MONTHLY', label: 'Monthly Recurring' },
+  { id: 'YEARLY_BIRTHDAY', label: 'Yearly Recurrence' },
   { id: 'CUSTOM', label: 'Custom Interval' }
 ];
+
+function animPresetLabel(presetId) {
+  return ANIMATION_PRESETS.find((p) => p.id === presetId)?.label || presetId || 'Default';
+}
 
 function getTodayIST() {
   const fmt = new Intl.DateTimeFormat('en-CA', {
@@ -62,9 +84,14 @@ function getTodayIST() {
 
 function SyncStatusPill({ status }) {
   const map = {
-    ACKNOWLEDGED: { label: 'Acknowledged by ESP32', cls: 'border-emerald-500/35 bg-emerald-500/12 text-emerald-300' },
-    DELIVERED: { label: 'Delivered to ESP32', cls: 'border-[#8b9dff]/40 bg-[#8b9dff]/15 text-[#b9c5ff]' },
+    ACKNOWLEDGED: { label: 'Transport: Acknowledged', cls: 'border-emerald-500/35 bg-emerald-500/12 text-emerald-300' },
+    DELIVERED: { label: 'Transport: Delivered', cls: 'border-[#8b9dff]/40 bg-[#8b9dff]/15 text-[#b9c5ff]' },
+    RETRYING: { label: 'Transport: Retrying', cls: 'border-amber-500/40 bg-amber-500/15 text-amber-200' },
+    QUEUED: { label: 'Transport: Queued for ESP32', cls: 'border-sky-500/35 bg-sky-500/12 text-sky-300' },
+    PENDING: { label: 'Transport: Pending', cls: 'border-sky-500/35 bg-sky-500/12 text-sky-300' },
     WAITING_FOR_DEVICE: { label: 'Waiting for device sync', cls: 'border-sky-500/35 bg-sky-500/12 text-sky-300' },
+    FAILED: { label: 'Transport: Delivery failed', cls: 'border-rose-500/45 bg-rose-500/15 text-rose-300' },
+    EXPIRED: { label: 'Reminder expired', cls: 'border-slate-600 bg-slate-800/80 text-slate-300' },
     SAVED_ONLY: { label: 'Saved to backend', cls: 'border-slate-700 bg-slate-900 text-slate-300' },
     DEVICE_OFFLINE: { label: 'Saved • Device offline', cls: 'border-amber-500/35 bg-amber-500/10 text-amber-300' }
   };
@@ -76,11 +103,39 @@ function SyncStatusPill({ status }) {
   );
 }
 
+function UserLifecyclePill({ userStatus }) {
+  const map = {
+    DISPLAYED: { label: 'Showing on OLED', cls: 'border-cyan-400/40 bg-cyan-500/15 text-cyan-200' },
+    QUEUED: { label: 'Queued on OLED', cls: 'border-sky-500/35 bg-sky-500/12 text-sky-300' },
+    SNOOZED: { label: 'Snoozed', cls: 'border-amber-500/35 bg-amber-500/15 text-amber-200' },
+    DISMISSED_TOUCH: { label: 'Dismissed via Touch', cls: 'border-emerald-500/35 bg-emerald-500/12 text-emerald-300' },
+    DISMISSED_DASHBOARD: { label: 'Dismissed on Dashboard', cls: 'border-slate-600 bg-slate-800 text-slate-200' },
+    DISMISSED_AUTO_EXPIRED: { label: 'Auto-expired', cls: 'border-slate-700 bg-slate-900 text-slate-400' },
+    EXPIRED: { label: 'Expired (unseen)', cls: 'border-slate-700 bg-slate-900 text-slate-400' }
+  };
+  const cfg = map[userStatus];
+  if (!cfg) return null;
+  return (
+    <span className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-medium ${cfg.cls}`}>
+      {cfg.label}
+    </span>
+  );
+}
+
 function eventMatchesDate(ev, dateStr) {
+  if (!ev || !ev.date || !dateStr) return false;
   if (ev.date === dateStr) return true;
   if (dateStr < ev.date) return false;
   if (ev.repeat === 'DAILY') return true;
-  if (ev.repeat === 'YEARLY') return ev.date.slice(5) === dateStr.slice(5);
+  if (ev.repeat === 'YEARLY') {
+    if (ev.date.slice(5) === dateStr.slice(5)) return true;
+    if (ev.date.slice(5) === '02-29' && dateStr.slice(5) === '02-28') {
+      const y = Number.parseInt(dateStr.slice(0, 4), 10);
+      const isLeap = (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+      return !isLeap;
+    }
+    return false;
+  }
   if (ev.repeat === 'WEEKLY') {
     const [y1, m1, d1] = ev.date.split('-').map(Number);
     const [y2, m2, d2] = dateStr.split('-').map(Number);
@@ -95,6 +150,10 @@ export default function Calendar() {
     backendOnline,
     healthInfo,
     confirmedStatus,
+    hydration,
+    saveHydrationConfig,
+    dismissReminderFromDashboard,
+    snoozeReminderFromDashboard,
     notify,
     triggerPage,
     triggerWaterLog
@@ -117,9 +176,52 @@ export default function Calendar() {
   const [events, setEvents] = useState([]);
   const [reminders, setReminders] = useState([]);
   const [loading, setLoading] = useState(false);
+  const [hydrationSaving, setHydrationSaving] = useState(false);
+  const [hydrationDraft, setHydrationDraft] = useState({
+    waterGoal: 8,
+    waterIntervalMinutes: 60,
+    waterStartHour: 9,
+    waterEndHour: 21,
+    waterReminderEnabled: true,
+    persistentUntilTouch: true
+  });
+
+  useEffect(() => {
+    if (hydration?.config) {
+      setHydrationDraft({
+        waterGoal: hydration.config.waterGoal ?? 8,
+        waterIntervalMinutes: hydration.config.waterIntervalMinutes ?? 60,
+        waterStartHour: hydration.config.waterStartHour ?? 9,
+        waterEndHour: hydration.config.waterEndHour ?? 21,
+        waterReminderEnabled: hydration.config.waterReminderEnabled !== undefined ? Boolean(hydration.config.waterReminderEnabled) : true,
+        persistentUntilTouch: hydration.config.persistentUntilTouch !== undefined ? Boolean(hydration.config.persistentUntilTouch) : true
+      });
+    }
+  }, [hydration?.config]);
+
+  async function handleSaveHydrationSettings(e) {
+    e.preventDefault();
+    if (hydrationSaving) return;
+    setHydrationSaving(true);
+    try {
+      await saveHydrationConfig({
+        waterGoal: Number(hydrationDraft.waterGoal),
+        waterIntervalMinutes: Number(hydrationDraft.waterIntervalMinutes),
+        waterStartHour: Number(hydrationDraft.waterStartHour),
+        waterEndHour: Number(hydrationDraft.waterEndHour),
+        waterReminderEnabled: Boolean(hydrationDraft.waterReminderEnabled),
+        persistentUntilTouch: Boolean(hydrationDraft.persistentUntilTouch)
+      });
+    } catch (err) {
+      notify('error', 'Hydration Save Failed', err.message);
+    } finally {
+      setHydrationSaving(false);
+    }
+  }
 
   const [showEventModal, setShowEventModal] = useState(false);
   const [editingEvent, setEditingEvent] = useState(null);
+  const [deleteTarget, setDeleteTarget] = useState(null); // { kind: 'event' | 'reminder', item }
   const [eventForm, setEventForm] = useState({
     title: '',
     type: 'PERSONAL',
@@ -129,7 +231,9 @@ export default function Calendar() {
     personName: '',
     repeat: 'NONE',
     reminderEnabled: true,
-    reminderMinutesBefore: 0
+    reminderMinutesBefore: 0,
+    animationPreset: 'REMINDER_CARD',
+    isAlarm: false
   });
 
   const [showReminderModal, setShowReminderModal] = useState(false);
@@ -138,6 +242,9 @@ export default function Calendar() {
     title: '',
     message: '',
     type: 'DAILY',
+    reminderCategory: 'CUSTOM',
+    animationPreset: 'REMINDER_CARD',
+    isAlarm: false,
     startDate: selectedDate,
     startTime: '09:00',
     endDate: '',
@@ -171,16 +278,17 @@ export default function Calendar() {
   }, [loadScheduleData]);
 
   useEffect(() => {
-    if (!showEventModal && !showReminderModal) return undefined;
+    if (!showEventModal && !showReminderModal && !deleteTarget) return undefined;
     function onKeyDown(e) {
       if (e.key === 'Escape') {
         setShowEventModal(false);
         setShowReminderModal(false);
+        setDeleteTarget(null);
       }
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [showEventModal, showReminderModal]);
+  }, [showEventModal, showReminderModal, deleteTarget]);
 
   // Build 42-cell month grid
   const calendarCells = useMemo(() => {
@@ -233,7 +341,7 @@ export default function Calendar() {
   function handlePrevMonth() {
     if (viewMonth === 1) {
       if (viewYear > 2026) {
-        setViewYear(2026);
+        setViewYear((y) => y - 1);
         setViewMonth(12);
       }
     } else {
@@ -243,8 +351,8 @@ export default function Calendar() {
 
   function handleNextMonth() {
     if (viewMonth === 12) {
-      if (viewYear < 2027) {
-        setViewYear(2027);
+      if (viewYear < 2028) {
+        setViewYear((y) => y + 1);
         setViewMonth(1);
       }
     } else {
@@ -253,7 +361,7 @@ export default function Calendar() {
   }
 
   function handleJumpToday() {
-    if (todayIst.startsWith('2026') || todayIst.startsWith('2027')) {
+    if (todayIst.startsWith('2026') || todayIst.startsWith('2027') || todayIst.startsWith('2028')) {
       setViewYear(Number.parseInt(todayIst.slice(0, 4), 10));
       setViewMonth(Number.parseInt(todayIst.slice(5, 7), 10));
       setSelectedDate(todayIst);
@@ -275,12 +383,35 @@ export default function Calendar() {
       personName: '',
       repeat: 'NONE',
       reminderEnabled: true,
-      reminderMinutesBefore: 0
+      reminderMinutesBefore: 0,
+      animationPreset: 'REMINDER_CARD',
+      isAlarm: false
     });
     setShowEventModal(true);
   }
 
+  function openNewAlarmModal() {
+    setEditingReminder(null);
+    setReminderForm({
+      title: '',
+      message: '',
+      type: 'ONE_TIME',
+      reminderCategory: 'ALARM',
+      animationPreset: 'ALARM_PULSE',
+      isAlarm: true,
+      startDate: todayIst || selectedDate,
+      startTime: '15:00',
+      endDate: '',
+      repeatIntervalHours: 1,
+      repeatDaysOfWeek: [],
+      enabled: true,
+      timezone: 'Asia/Kolkata'
+    });
+    setShowReminderModal(true);
+  }
+
   function openEditEventModal(ev) {
+    const isAl = Boolean(ev.isAlarm || ev.type === 'ALARM');
     setEditingEvent(ev);
     setEventForm({
       title: ev.title,
@@ -291,7 +422,9 @@ export default function Calendar() {
       personName: ev.personName || '',
       repeat: ev.repeat || 'NONE',
       reminderEnabled: Boolean(ev.reminderEnabled),
-      reminderMinutesBefore: ev.reminderMinutesBefore || 0
+      reminderMinutesBefore: ev.reminderMinutesBefore || 0,
+      animationPreset: ev.animationPreset || defaultAnimPresetForCategory(isAl ? 'ALARM' : ev.type),
+      isAlarm: isAl
     });
     setShowEventModal(true);
   }
@@ -303,11 +436,15 @@ export default function Calendar() {
       return;
     }
     try {
+      const payload = {
+        ...eventForm,
+        isAlarm: Boolean(eventForm.isAlarm || eventForm.type === 'ALARM')
+      };
       if (editingEvent) {
-        await updateCalendarEvent(editingEvent.id, eventForm);
+        await updateCalendarEvent(editingEvent.id, payload);
         notify('success', 'Event Updated', `"${eventForm.title}" saved to backend.`);
       } else {
-        await createCalendarEvent(eventForm);
+        await createCalendarEvent(payload);
         notify('success', 'Event Created', `"${eventForm.title}" saved to backend.`);
       }
       setShowEventModal(false);
@@ -317,10 +454,22 @@ export default function Calendar() {
     }
   }
 
-  async function handleDeleteEvent(ev) {
+  function handleDeleteEvent(ev) {
+    setDeleteTarget({ kind: 'event', item: ev });
+  }
+
+  async function confirmDeleteTarget() {
+    if (!deleteTarget) return;
+    const { kind, item } = deleteTarget;
     try {
-      await deleteCalendarEvent(ev.id);
-      notify('info', 'Event Deleted', `"${ev.title}" removed.`);
+      if (kind === 'event') {
+        await deleteCalendarEvent(item.id);
+        notify('info', 'Event Deleted', `"${item.title}" removed.`);
+      } else {
+        await deleteReminder(item.id);
+        notify('info', 'Reminder Deleted', `"${item.title}" removed.`);
+      }
+      setDeleteTarget(null);
       await loadScheduleData();
     } catch (err) {
       notify('error', 'Delete Failed', err.message);
@@ -333,6 +482,9 @@ export default function Calendar() {
       title: '',
       message: '',
       type: 'DAILY',
+      reminderCategory: 'CUSTOM',
+      animationPreset: 'REMINDER_CARD',
+      isAlarm: false,
       startDate: selectedDate,
       startTime: '09:00',
       endDate: '',
@@ -345,11 +497,16 @@ export default function Calendar() {
   }
 
   function openEditReminderModal(rem) {
+    const cat = rem.reminderCategory || (rem.isAlarm ? 'ALARM' : 'CUSTOM');
+    const isAl = Boolean(rem.isAlarm || cat === 'ALARM');
     setEditingReminder(rem);
     setReminderForm({
       title: rem.title,
       message: rem.message,
       type: rem.type,
+      reminderCategory: cat,
+      animationPreset: rem.animationPreset || defaultAnimPresetForCategory(cat),
+      isAlarm: isAl,
       startDate: rem.startDate,
       startTime: rem.startTime || '09:00',
       endDate: rem.endDate || '',
@@ -368,17 +525,20 @@ export default function Calendar() {
       return;
     }
     try {
+      const isAl = Boolean(reminderForm.isAlarm || reminderForm.reminderCategory === 'ALARM');
       const payload = {
         ...reminderForm,
+        isAlarm: isAl,
+        priority: isAl ? 4 : (reminderForm.reminderCategory === 'BIRTHDAY' ? 3 : 2),
         endDate: reminderForm.endDate ? reminderForm.endDate : null,
         repeatIntervalHours: Number(reminderForm.repeatIntervalHours)
       };
       if (editingReminder) {
         await updateReminder(editingReminder.id, payload);
-        notify('success', 'Reminder Updated', `"${payload.title}" saved (${payload.timezone}).`);
+        notify('success', isAl ? 'Alarm Updated' : 'Reminder Updated', `"${payload.title}" saved (${payload.timezone}).`);
       } else {
         await createReminder(payload);
-        notify('success', 'Reminder Scheduled', `"${payload.title}" persisted in backend.`);
+        notify('success', isAl ? 'Alarm Scheduled' : 'Reminder Scheduled', `"${payload.title}" persisted in backend.`);
       }
       setShowReminderModal(false);
       await loadScheduleData();
@@ -396,15 +556,18 @@ export default function Calendar() {
     }
   }
 
-  async function handleDeleteReminder(rem) {
-    try {
-      await deleteReminder(rem.id);
-      notify('info', 'Reminder Deleted', `"${rem.title}" removed.`);
-      await loadScheduleData();
-    } catch (err) {
-      notify('error', 'Delete Failed', err.message);
-    }
+  function handleDeleteReminder(rem) {
+    setDeleteTarget({ kind: 'reminder', item: rem });
   }
+
+  const alarmItems = useMemo(
+    () => reminders.filter((r) => Boolean(r.isAlarm || r.reminderCategory === 'ALARM')),
+    [reminders]
+  );
+  const nonAlarmReminders = useMemo(
+    () => reminders.filter((r) => !(r.isAlarm || r.reminderCategory === 'ALARM')),
+    [reminders]
+  );
 
   return (
     <div className="space-y-5">
@@ -412,21 +575,29 @@ export default function Calendar() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-lg font-bold tracking-wide text-white sm:text-xl">
-            Calendar &amp; Reminders (2026 – 2027)
+            Calendar, Alarms &amp; Reminders
           </h2>
           <p className="text-xs text-slate-400">
-            Backend-persisted events &amp; <code className="text-[#a8b6ff]">Asia/Kolkata</code> reminder scheduler
+            Persistent occasions, smart alarms, and <span className="text-[#a8b6ff]">Asia/Kolkata</span> schedules synced to CHITTI OLED
           </p>
         </div>
 
         <div className="flex flex-wrap gap-2">
           <button
             type="button"
+            onClick={openNewAlarmModal}
+            disabled={!canUseBackend}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-amber-400/40 bg-amber-500/15 px-3.5 py-2 text-xs font-semibold text-amber-200 transition hover:bg-amber-500/25 disabled:opacity-45"
+          >
+            <AlarmClock className="h-3.5 w-3.5" aria-hidden="true" /> Set Alarm
+          </button>
+          <button
+            type="button"
             onClick={() => openNewEventModal()}
             disabled={!canUseBackend}
             className="inline-flex items-center gap-1.5 rounded-xl bg-[#5e72eb] px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-[#6f82f5] disabled:opacity-45"
           >
-            <Plus className="h-3.5 w-3.5" /> New Event
+            <Plus className="h-3.5 w-3.5" aria-hidden="true" /> New Event
           </button>
           <button
             type="button"
@@ -434,36 +605,18 @@ export default function Calendar() {
             disabled={!canUseBackend}
             className="inline-flex items-center gap-1.5 rounded-xl border border-[#8b9dff]/40 bg-[#121c3b] px-3.5 py-2 text-xs font-semibold text-[#c7d1ff] hover:text-white disabled:opacity-45"
           >
-            <Bell className="h-3.5 w-3.5" /> New Reminder
+            <Bell className="h-3.5 w-3.5" aria-hidden="true" /> New Reminder
           </button>
         </div>
-      </div>
-
-      {/* Sync Architecture Notice */}
-      <div className="rounded-2xl border border-[#8b9dff]/25 bg-[#0b1329]/80 p-3.5 text-xs text-slate-300">
-        <div className="flex items-center gap-2 font-semibold text-[#b9c5ff]">
-          <Info className="h-4 w-4 shrink-0" />
-          Backend Persistence Active • Hardware Autonomous Sync Pending
-        </div>
-        <p className="mt-1 text-[11px] text-slate-400">
-          Events &amp; reminders persist in backend{' '}
-          <code className="text-[#a8b6ff]">
-            {healthInfo?.storageType === 'supabase'
-              ? 'Supabase PostgreSQL'
-              : healthInfo?.storageType === 'json'
-                ? 'store.json'
-                : 'cloud/JSON storage'}
-          </code>{' '}
-          and fire via the backend scheduler into the ESP32 command queue (<code className="text-[#a8b6ff]">CUSTOM_TEXT</code>). Autonomous on-device NVS calendar storage requires a future firmware update.
-        </p>
       </div>
 
       {/* Tabs */}
       <div className="flex flex-wrap gap-2">
         {[
-          { id: 'calendar', label: 'Monthly Calendar (2026–2027)', icon: CalendarDays },
-          { id: 'reminders', label: `Reminders (${reminders.length})`, icon: Bell },
-          { id: 'water', label: 'Hourly Water Schedule', icon: Droplets }
+          { id: 'calendar', label: 'Calendar (2026–2028)', icon: CalendarDays },
+          { id: 'alarms', label: `Alarms (${alarmItems.length})`, icon: AlarmClock },
+          { id: 'reminders', label: `Reminders (${nonAlarmReminders.length})`, icon: Bell },
+          { id: 'water', label: 'Hydration Schedule', icon: Droplets }
         ].map((tab) => {
           const Icon = tab.icon;
           const active = activeTab === tab.id;
@@ -506,7 +659,7 @@ export default function Calendar() {
                 <button
                   type="button"
                   onClick={handleNextMonth}
-                  disabled={viewYear === 2027 && viewMonth === 12}
+                  disabled={viewYear === 2028 && viewMonth === 12}
                   className="rounded-xl border border-slate-800 bg-[#070c1a] p-2 text-slate-300 hover:border-[#8b9dff]/40 disabled:opacity-40"
                 >
                   <ChevronRight className="h-4 w-4" />
@@ -515,7 +668,7 @@ export default function Calendar() {
 
               <div className="flex items-center gap-2">
                 <div className="flex rounded-xl border border-slate-800 bg-[#070c1a] p-0.5 text-xs">
-                  {[2026, 2027].map((yr) => (
+                  {[2026, 2027, 2028].map((yr) => (
                     <button
                       key={yr}
                       type="button"
@@ -670,8 +823,15 @@ export default function Calendar() {
                         </div>
                       </div>
                       {ev.description && <p className="mt-1.5 text-[11px] text-slate-300">{ev.description}</p>}
-                      <div className="mt-2">
-                        <SyncStatusPill status={ev.syncStatus} />
+                      <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                        <SyncStatusPill status={ev.transportStatus || ev.syncStatus} />
+                        <UserLifecyclePill userStatus={ev.userStatus} />
+                        {ev.animationPreset && (
+                          <span className="inline-flex items-center gap-1 rounded-full border border-[#8b9dff]/25 bg-[#121c3b]/80 px-2 py-0.5 text-[10px] text-[#b9c5ff]">
+                            <Sparkles className="h-2.5 w-2.5" aria-hidden="true" />
+                            {animPresetLabel(ev.animationPreset)}
+                          </span>
+                        )}
                       </div>
                     </div>
                   ))}
@@ -714,9 +874,19 @@ export default function Calendar() {
                       key={ev.id}
                       type="button"
                       onClick={() => {
+                        const [yr, mo, dy] = ev.date.split('-').map(Number);
+                        if (ev.repeat === 'YEARLY') {
+                          const targetYr = viewYear >= yr ? viewYear : ([2026, 2027, 2028].includes(yr) ? yr : 2026);
+                          const isLeap = (targetYr % 4 === 0 && targetYr % 100 !== 0) || targetYr % 400 === 0;
+                          const effMo = String(mo).padStart(2, '0');
+                          const effDy = (mo === 2 && dy === 29 && !isLeap) ? '28' : String(dy).padStart(2, '0');
+                          setViewYear(targetYr);
+                          setViewMonth(mo);
+                          setSelectedDate(`${targetYr}-${effMo}-${effDy}`);
+                          return;
+                        }
                         setSelectedDate(ev.date);
-                        const [yr, mo] = ev.date.split('-').map(Number);
-                        if (yr === 2026 || yr === 2027) {
+                        if (yr >= 2026 && yr <= 2028) {
                           setViewYear(yr);
                           setViewMonth(mo);
                         }
@@ -737,13 +907,113 @@ export default function Calendar() {
         </div>
       )}
 
+      {activeTab === 'alarms' && (
+        <section className="chitti-glass rounded-3xl p-4 sm:p-5">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-semibold text-white sm:text-base">Smart Alarms (Asia/Kolkata)</h3>
+              <p className="text-xs text-slate-400">
+                Dedicated OLED alarm animations stay visible until dismissed by physical touch on CHITTI
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={openNewAlarmModal}
+              disabled={!canUseBackend}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-3.5 py-2 text-xs font-semibold text-slate-950 transition hover:bg-amber-400 disabled:opacity-45"
+            >
+              <AlarmClock className="h-3.5 w-3.5" aria-hidden="true" /> Set Alarm
+            </button>
+          </div>
+
+          {alarmItems.length === 0 ? (
+            <div className="rounded-2xl border border-slate-800 bg-[#060a15] p-6 text-center text-xs text-slate-400">
+              {!canUseBackend
+                ? 'Unlock the dashboard above to load and manage alarms.'
+                : 'No alarms scheduled yet. Click "Set Alarm" or ask CHITTI Chat: "Set an alarm today at 3 PM for my meeting".'}
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              {alarmItems.map((rem) => (
+                <div
+                  key={rem.id}
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-500/25 bg-[#060a15] p-3.5 text-xs transition hover:border-amber-400/45"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <AlarmClock className="h-4 w-4 text-amber-300" aria-hidden="true" />
+                      <span className="font-semibold text-white">{rem.title}</span>
+                      <span className="rounded-full border border-amber-400/35 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-200">
+                        {rem.startTime} IST
+                      </span>
+                      <span className="rounded-full border border-[#8b9dff]/30 bg-[#121c3b] px-2 py-0.5 text-[10px] text-[#b9c5ff]">
+                        {animPresetLabel(rem.animationPreset)}
+                      </span>
+                      <UserLifecyclePill userStatus={rem.userStatus} />
+                      <SyncStatusPill status={rem.transportStatus || rem.syncStatus} />
+                    </div>
+                    <p className="mt-1 text-slate-300">{rem.message}</p>
+                    <div className="mt-1 flex flex-wrap gap-3 tabular-nums text-[11px] text-slate-400">
+                      <span>Date: {rem.startDate}</span>
+                      <span>Next ring: {rem.nextRunAt ? new Date(rem.nextRunAt).toLocaleString() : 'Completed / Disabled'}</span>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    {(rem.displayState === 'QUEUED' || rem.displayState === 'DISPLAYED') && (
+                      <button
+                        type="button"
+                        onClick={() => dismissReminderFromDashboard(rem.id).then(loadScheduleData)}
+                        className="rounded-full border border-sky-500/35 bg-sky-500/10 px-2.5 py-1 text-[10px] font-medium text-sky-300 transition hover:bg-sky-500/20"
+                      >
+                        Stop Alarm
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={Boolean(rem.enabled)}
+                      aria-label={`Toggle alarm ${rem.title}`}
+                      onClick={() => handleToggleReminder(rem)}
+                      className={`rounded-full border px-3 py-1 text-[11px] font-semibold transition ${
+                        rem.enabled
+                          ? 'border-emerald-400/45 bg-emerald-500/15 text-emerald-300'
+                          : 'border-slate-700 bg-slate-900 text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      {rem.enabled ? 'ON' : 'OFF'}
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Edit alarm ${rem.title}`}
+                      onClick={() => openEditReminderModal(rem)}
+                      className="rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-800 hover:text-white"
+                    >
+                      <Edit3 className="h-4 w-4" aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Delete alarm ${rem.title}`}
+                      onClick={() => handleDeleteReminder(rem)}
+                      className="rounded-lg p-1.5 text-slate-400 transition hover:bg-rose-500/15 hover:text-rose-300"
+                    >
+                      <Trash2 className="h-4 w-4" aria-hidden="true" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+
       {activeTab === 'reminders' && (
         <section className="chitti-glass rounded-3xl p-4 sm:p-5">
           <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h3 className="text-sm font-semibold text-white sm:text-base">Backend Reminder Scheduler (Asia/Kolkata)</h3>
+              <h3 className="text-sm font-semibold text-white sm:text-base">Scheduled Reminders (Asia/Kolkata)</h3>
               <p className="text-xs text-slate-400">
-                Recurring &amp; one-time reminders queue OLED notifications automatically without duplicating across restarts
+                Custom &amp; recurring reminders with persistent OLED animations
               </p>
             </div>
             <button
@@ -756,20 +1026,20 @@ export default function Calendar() {
             </button>
           </div>
 
-          {loading && reminders.length === 0 ? (
+          {loading && nonAlarmReminders.length === 0 ? (
             <div className="space-y-2.5">
               <div className="h-20 animate-pulse rounded-2xl bg-slate-800/70" />
               <div className="h-20 animate-pulse rounded-2xl bg-slate-800/50" />
             </div>
-          ) : reminders.length === 0 ? (
+          ) : nonAlarmReminders.length === 0 ? (
             <div className="rounded-2xl border border-slate-800 bg-[#060a15] p-6 text-center text-xs text-slate-400">
               {!canUseBackend
                 ? 'Unlock the dashboard above to load and manage reminders.'
-                : 'No custom reminders configured yet. Click "Add Reminder" to schedule one in Asia/Kolkata.'}
+                : 'No custom reminders configured yet. Click "Add Reminder" to schedule one.'}
             </div>
           ) : (
             <div className="space-y-2.5">
-              {reminders.map((rem) => (
+              {nonAlarmReminders.map((rem) => (
                 <div
                   key={rem.id}
                   className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-800 bg-[#060a15] p-3.5 text-xs transition hover:border-slate-700"
@@ -780,7 +1050,8 @@ export default function Calendar() {
                       <span className="rounded-full border border-[#8b9dff]/30 bg-[#8b9dff]/10 px-2 py-0.5 text-[10px] text-[#b9c5ff]">
                         {rem.type}
                       </span>
-                      <SyncStatusPill status={rem.syncStatus} />
+                      <UserLifecyclePill userStatus={rem.userStatus} />
+                      <SyncStatusPill status={rem.transportStatus || rem.syncStatus} />
                     </div>
                     <p className="mt-1 text-slate-300">{rem.message}</p>
                     <div className="mt-1 flex flex-wrap gap-3 tabular-nums text-[11px] text-slate-400">
@@ -795,6 +1066,24 @@ export default function Calendar() {
                   </div>
 
                   <div className="flex items-center gap-2">
+                    {(rem.displayState === 'QUEUED' || rem.displayState === 'DISPLAYED') && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => snoozeReminderFromDashboard(rem.id, 15).then(loadScheduleData)}
+                          className="rounded-full border border-amber-500/35 bg-amber-500/10 px-2.5 py-1 text-[10px] font-medium text-amber-300 transition hover:bg-amber-500/20"
+                        >
+                          Snooze 15m
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => dismissReminderFromDashboard(rem.id).then(loadScheduleData)}
+                          className="rounded-full border border-sky-500/35 bg-sky-500/10 px-2.5 py-1 text-[10px] font-medium text-sky-300 transition hover:bg-sky-500/20"
+                        >
+                          Dismiss
+                        </button>
+                      </>
+                    )}
                     <button
                       type="button"
                       role="switch"
@@ -833,37 +1122,143 @@ export default function Calendar() {
         </section>
       )}
 
-      {activeTab === 'water' && (
-        <section className="chitti-glass rounded-3xl p-4 sm:p-5">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h3 className="text-sm font-semibold text-white">Firmware Hourly Water Reminder (09:30 – 21:30 at :30)</h3>
-              <p className="mt-0.5 text-xs text-slate-400">
-                Runs natively in <code className="text-[#a8b6ff]">chitti_ai.ino</code> • Today:{' '}
-                <span className="text-white">
-                  {confirmedStatus ? `${confirmedStatus.waterCount ?? 0} / ${confirmedStatus.waterGoal ?? 8} glasses` : 'Offline'}
+      {activeTab === 'water' && (() => {
+        const intakeCount = hydration?.intake?.waterCount ?? confirmedStatus?.waterCount ?? 0;
+        const intakeGoal = hydration?.intake?.waterGoal ?? hydration?.config?.waterGoal ?? confirmedStatus?.waterGoal ?? 8;
+        const progressPct = intakeGoal > 0 ? Math.min(100, Math.round((intakeCount / intakeGoal) * 100)) : 0;
+        const waterDate = hydration?.intake?.waterDate || todayIst;
+        return (
+          <section className="chitti-glass space-y-4 rounded-3xl p-4 sm:p-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-semibold text-white">Hydration Tracking &amp; Smart Water Reminders</h3>
+                <p className="mt-0.5 text-xs text-slate-400">
+                  Date: <span className="text-slate-200">{waterDate}</span> • Today:{' '}
+                  <span className="font-semibold text-white">
+                    {intakeCount} / {intakeGoal} glasses
+                  </span>
+                  {intakeCount >= intakeGoal && (
+                    <span className="ml-2 rounded-full border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
+                      Goal Reached
+                    </span>
+                  )}
+                </p>
+              </div>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => triggerPage('WATER', { durationMs: 5600, wakeIfSleeping: true })}
+                  className="rounded-xl border border-slate-700 bg-[#070c1a] px-3 py-2 text-xs font-medium text-slate-200 hover:border-[#8b9dff]/40"
+                >
+                  Play Drink Animation
+                </button>
+                <button
+                  type="button"
+                  onClick={triggerWaterLog}
+                  disabled={!canUseBackend}
+                  className="rounded-xl bg-[#5e72eb] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#6f82f5] disabled:opacity-45"
+                >
+                  Log +1 Glass
+                </button>
+              </div>
+            </div>
+
+            <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-800/90">
+              <div
+                className="h-full rounded-full bg-gradient-to-r from-sky-400 to-[#5e72eb] transition-all duration-300"
+                style={{ width: `${progressPct}%` }}
+              />
+            </div>
+
+            <form
+              onSubmit={handleSaveHydrationSettings}
+              className="grid grid-cols-1 gap-3 rounded-2xl border border-slate-800 bg-[#060a15] p-4 text-xs sm:grid-cols-2 lg:grid-cols-4"
+            >
+              <div>
+                <label className="mb-1 block text-slate-400">Daily Goal (glasses)</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={50}
+                  value={hydrationDraft.waterGoal}
+                  onChange={(e) => setHydrationDraft((d) => ({ ...d, waterGoal: Number(e.target.value) }))}
+                  className="w-full rounded-xl border border-slate-800 bg-[#0a1022] px-3 py-2 text-white focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-slate-400">Reminder Interval (minutes)</label>
+                <input
+                  type="number"
+                  min={15}
+                  max={720}
+                  step={5}
+                  value={hydrationDraft.waterIntervalMinutes}
+                  onChange={(e) => setHydrationDraft((d) => ({ ...d, waterIntervalMinutes: Number(e.target.value) }))}
+                  className="w-full rounded-xl border border-slate-800 bg-[#0a1022] px-3 py-2 text-white focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-slate-400">Active Window (Start – End Hour IST)</label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="number"
+                    min={0}
+                    max={23}
+                    aria-label="Start hour"
+                    value={hydrationDraft.waterStartHour}
+                    onChange={(e) => setHydrationDraft((d) => ({ ...d, waterStartHour: Number(e.target.value) }))}
+                    className="w-full rounded-xl border border-slate-800 bg-[#0a1022] px-3 py-2 text-white focus:outline-none"
+                  />
+                  <span className="text-slate-500">to</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={23}
+                    aria-label="End hour"
+                    value={hydrationDraft.waterEndHour}
+                    onChange={(e) => setHydrationDraft((d) => ({ ...d, waterEndHour: Number(e.target.value) }))}
+                    className="w-full rounded-xl border border-slate-800 bg-[#0a1022] px-3 py-2 text-white focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-col justify-between gap-2">
+                <label className="flex items-center gap-2 text-slate-200">
+                  <input
+                    type="checkbox"
+                    checked={hydrationDraft.waterReminderEnabled}
+                    onChange={(e) => setHydrationDraft((d) => ({ ...d, waterReminderEnabled: e.target.checked }))}
+                  />
+                  <span>Water reminders enabled</span>
+                </label>
+                <label className="flex items-center gap-2 text-slate-200">
+                  <input
+                    type="checkbox"
+                    checked={hydrationDraft.persistentUntilTouch}
+                    onChange={(e) => setHydrationDraft((d) => ({ ...d, persistentUntilTouch: e.target.checked }))}
+                  />
+                  <span>Sticky until physical touch</span>
+                </label>
+              </div>
+
+              <div className="flex items-center justify-between gap-3 sm:col-span-2 lg:col-span-4">
+                <span className="text-[11px] text-slate-400">
+                  Physical touch on CHITTI&apos;s water reminder confirms +1 glass and syncs automatically.
                 </span>
-              </p>
-            </div>
-            <div className="flex gap-2">
-              <button
-                type="button"
-                onClick={() => triggerPage('WATER', { durationMs: 5600, wakeIfSleeping: true })}
-                className="rounded-xl border border-slate-700 bg-[#070c1a] px-3 py-2 text-xs font-medium text-slate-200 hover:border-[#8b9dff]/40"
-              >
-                Play Drink Animation
-              </button>
-              <button
-                type="button"
-                onClick={triggerWaterLog}
-                className="rounded-xl bg-[#5e72eb] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#6f82f5]"
-              >
-                Log +1 Glass
-              </button>
-            </div>
-          </div>
-        </section>
-      )}
+                <button
+                  type="submit"
+                  disabled={!canUseBackend || hydrationSaving}
+                  className="rounded-xl bg-[#5e72eb] px-4 py-2 text-xs font-semibold text-white hover:bg-[#6f82f5] disabled:opacity-45"
+                >
+                  {hydrationSaving ? 'Saving...' : 'Save Hydration Settings'}
+                </button>
+              </div>
+            </form>
+          </section>
+        );
+      })()}
 
       {/* Event Create / Edit Modal */}
       {showEventModal && (
@@ -909,11 +1304,35 @@ export default function Calendar() {
                 <label className="mb-1 block text-slate-400">Event Type</label>
                 <select
                   value={eventForm.type}
-                  onChange={(e) => setEventForm((f) => ({ ...f, type: e.target.value }))}
+                  onChange={(e) => {
+                    const nextType = e.target.value;
+                    const nextIsAlarm = nextType === 'ALARM';
+                    const autoYearly = ['BIRTHDAY', 'WEDDING', 'ANNIVERSARY', 'FESTIVAL'].includes(nextType);
+                    setEventForm((f) => ({
+                      ...f,
+                      type: nextType,
+                      isAlarm: nextIsAlarm,
+                      repeat: !editingEvent && autoYearly ? 'YEARLY' : (!editingEvent && nextIsAlarm ? 'NONE' : f.repeat),
+                      animationPreset: defaultAnimPresetForCategory(nextIsAlarm ? 'ALARM' : nextType)
+                    }));
+                  }}
                   className="w-full rounded-xl border border-slate-800 bg-[#060a15] px-3 py-2 text-white focus:outline-none"
                 >
                   {EVENT_TYPES.map((t) => (
                     <option key={t.id} value={t.id}>{t.label}</option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-slate-400">OLED Animation Preset</label>
+                <select
+                  value={eventForm.animationPreset}
+                  onChange={(e) => setEventForm((f) => ({ ...f, animationPreset: e.target.value }))}
+                  className="w-full rounded-xl border border-slate-800 bg-[#060a15] px-3 py-2 text-white focus:outline-none"
+                >
+                  {ANIMATION_PRESETS.map((p) => (
+                    <option key={p.id} value={p.id}>{p.label}</option>
                   ))}
                 </select>
               </div>
@@ -929,11 +1348,11 @@ export default function Calendar() {
               </div>
 
               <div>
-                <label className="mb-1 block text-slate-400">Date (2026–2027)</label>
+                <label className="mb-1 block text-slate-400">Date (supports Feb 29 leap years) *</label>
                 <input
                   type="date"
-                  min="2026-01-01"
-                  max="2027-12-31"
+                  min="1900-01-01"
+                  max="2099-12-31"
                   required
                   value={eventForm.date}
                   onChange={(e) => setEventForm((f) => ({ ...f, date: e.target.value }))}
@@ -1034,7 +1453,9 @@ export default function Calendar() {
           >
             <div className="mb-4 flex items-center justify-between">
               <h4 id="reminder-modal-title" className="text-sm font-bold text-white">
-                {editingReminder ? 'Edit Reminder' : 'New Recurring / Custom Reminder'}
+                {editingReminder
+                  ? (reminderForm.isAlarm ? 'Edit Smart Alarm' : 'Edit Reminder')
+                  : (reminderForm.isAlarm ? 'Set Smart Alarm' : 'New Recurring / Custom Reminder')}
               </h4>
               <button
                 type="button"
@@ -1054,12 +1475,34 @@ export default function Calendar() {
                   maxLength={80}
                   value={reminderForm.title}
                   onChange={(e) => setReminderForm((f) => ({ ...f, title: e.target.value }))}
+                  placeholder={reminderForm.isAlarm ? 'e.g., Team Meeting' : 'e.g., Stretch Break'}
                   className="w-full rounded-xl border border-slate-800 bg-[#060a15] px-3 py-2 text-white focus:outline-none"
                 />
               </div>
 
               <div>
-                <label className="mb-1 block text-slate-400">Reminder Type</label>
+                <label className="mb-1 block text-slate-400">Category</label>
+                <select
+                  value={reminderForm.reminderCategory}
+                  onChange={(e) => {
+                    const cat = e.target.value;
+                    setReminderForm((f) => ({
+                      ...f,
+                      reminderCategory: cat,
+                      isAlarm: cat === 'ALARM',
+                      animationPreset: defaultAnimPresetForCategory(cat)
+                    }));
+                  }}
+                  className="w-full rounded-xl border border-slate-800 bg-[#060a15] px-3 py-2 text-white focus:outline-none"
+                >
+                  {REMINDER_CATEGORIES.map((c) => (
+                    <option key={c.id} value={c.id}>{c.label}</option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-slate-400">Schedule Repeat</label>
                 <select
                   value={reminderForm.type}
                   onChange={(e) => setReminderForm((f) => ({ ...f, type: e.target.value }))}
@@ -1067,6 +1510,19 @@ export default function Calendar() {
                 >
                   {REMINDER_TYPES.map((t) => (
                     <option key={t.id} value={t.id}>{t.label}</option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-slate-400">OLED Animation Preset</label>
+                <select
+                  value={reminderForm.animationPreset}
+                  onChange={(e) => setReminderForm((f) => ({ ...f, animationPreset: e.target.value }))}
+                  className="w-full rounded-xl border border-slate-800 bg-[#060a15] px-3 py-2 text-white focus:outline-none"
+                >
+                  {ANIMATION_PRESETS.map((p) => (
+                    <option key={p.id} value={p.id}>{p.label}</option>
                   ))}
                 </select>
               </div>
@@ -1183,10 +1639,50 @@ export default function Calendar() {
                 type="submit"
                 className="rounded-xl bg-[#5e72eb] px-4 py-2 text-xs font-semibold text-white hover:bg-[#6f82f5]"
               >
-                {editingReminder ? 'Save Reminder' : 'Schedule Reminder'}
+                {editingReminder ? 'Save Changes' : (reminderForm.isAlarm ? 'Set Alarm' : 'Schedule Reminder')}
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* Delete Confirmation Dialog */}
+      {deleteTarget && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-confirm-title"
+          onClick={() => setDeleteTarget(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="chitti-glass animate-chitti-fade-up w-full max-w-sm rounded-3xl p-5 text-xs"
+          >
+            <h4 id="delete-confirm-title" className="text-sm font-bold text-white">
+              Delete {deleteTarget.kind === 'event' ? 'Calendar Event' : (deleteTarget.item?.isAlarm ? 'Smart Alarm' : 'Reminder')}?
+            </h4>
+            <p className="mt-2 leading-relaxed text-slate-300">
+              Are you sure you want to permanently delete{' '}
+              <span className="font-semibold text-white">&quot;{deleteTarget.item?.title}&quot;</span>?
+            </p>
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setDeleteTarget(null)}
+                className="rounded-xl border border-slate-700 px-4 py-2 text-xs text-slate-300 hover:text-white"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={confirmDeleteTarget}
+                className="rounded-xl bg-rose-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-rose-500"
+              >
+                Delete
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

@@ -1,13 +1,25 @@
 import { useState } from 'react';
 import { NavLink } from 'react-router-dom';
-import { CalendarDays, Home, Menu, MessageSquare, Monitor, RefreshCw, ShieldAlert } from 'lucide-react';
+import { CalendarDays, Home, Menu, MessageSquare, Monitor, Moon, RefreshCw, ShieldAlert, Sun } from 'lucide-react';
 import Sidebar from '../components/Sidebar/Sidebar';
 import Notifications from '../components/Notifications/Notifications';
 import { useChitti } from '../context/ChittiContext';
 
 export default function DashboardLayout({ children }) {
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  const { authState, backendOnline, deviceOnline, confirmedStatus, unlockDashboard, refreshConnection, notify } = useChitti();
+  const {
+    authState,
+    backendOnline,
+    deviceOnline,
+    connectivityState,
+    oledState,
+    lastKnownOledState,
+    freshnessState,
+    confirmedStatus,
+    unlockDashboard,
+    refreshConnection,
+    notify
+  } = useChitti();
   const [passcode, setPasscode] = useState('');
   const [authError, setAuthError] = useState('');
   const [unlocking, setUnlocking] = useState(false);
@@ -82,23 +94,59 @@ export default function DashboardLayout({ children }) {
           <div className="flex shrink-0 items-center gap-2">
             <span
               className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition ${
-                deviceOnline
+                connectivityState === 'ONLINE'
                   ? 'border-emerald-400/40 bg-emerald-500/12 text-emerald-300'
-                  : 'border-slate-800 bg-[#091022] text-slate-400'
+                  : connectivityState === 'OFFLINE'
+                    ? 'border-slate-800 bg-[#091022] text-slate-400'
+                    : 'border-amber-500/30 bg-amber-500/10 text-amber-200'
               }`}
-              title={
-                deviceOnline
-                  ? `CHITTI online (${confirmedStatus?.sleeping ? 'Sleeping' : confirmedStatus?.emotion || 'NEUTRAL'})`
-                  : 'ESP32-S3 disconnected (Simulation mode)'
-              }
+              title={`Device Connectivity: ${connectivityState} • Freshness: ${freshnessState}`}
             >
               <span
                 className={`h-1.5 w-1.5 rounded-full ${
-                  deviceOnline ? 'bg-emerald-400 animate-pulse' : 'bg-slate-500'
+                  connectivityState === 'ONLINE'
+                    ? 'bg-emerald-400 animate-pulse'
+                    : connectivityState === 'OFFLINE'
+                      ? 'bg-slate-500'
+                      : 'bg-amber-400'
                 }`}
               />
               <span>
-                {deviceOnline ? (confirmedStatus?.sleeping ? 'Sleeping' : 'Live') : 'Offline'}
+                {connectivityState === 'ONLINE'
+                  ? 'Device: Online'
+                  : connectivityState === 'OFFLINE'
+                    ? 'Device: Offline'
+                    : 'Device: Unknown'}
+              </span>
+            </span>
+
+            <span
+              className={`hidden items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition sm:inline-flex ${
+                oledState === 'SLEEPING'
+                  ? 'border-indigo-400/40 bg-indigo-500/15 text-indigo-200'
+                  : oledState === 'AWAKE'
+                    ? 'border-emerald-400/35 bg-emerald-500/12 text-emerald-200'
+                    : 'border-slate-800 bg-[#091022] text-slate-400'
+              }`}
+              title={
+                oledState === 'UNKNOWN' && freshnessState === 'STALE' && lastKnownOledState !== 'UNKNOWN'
+                  ? `Physical OLED state unconfirmed (last reported ${lastKnownOledState.toLowerCase()}, telemetry stale)`
+                  : `Physical OLED: ${oledState}`
+              }
+            >
+              {oledState === 'SLEEPING' ? (
+                <Moon className="h-3 w-3 text-indigo-300" aria-hidden="true" />
+              ) : oledState === 'AWAKE' ? (
+                <Sun className="h-3 w-3 text-emerald-300" aria-hidden="true" />
+              ) : (
+                <span className="h-1.5 w-1.5 rounded-full bg-slate-500" aria-hidden="true" />
+              )}
+              <span>
+                {oledState === 'SLEEPING'
+                  ? 'OLED: Sleeping'
+                  : oledState === 'AWAKE'
+                    ? `OLED: Awake${confirmedStatus?.emotion && confirmedStatus.emotion !== 'NEUTRAL' ? ` (${confirmedStatus.emotion})` : ''}`
+                    : 'OLED: Unknown'}
               </span>
             </span>
 

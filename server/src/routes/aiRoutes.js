@@ -42,6 +42,8 @@ function createAiRouter({ aiController, requireDashboardAuth, config }) {
   router.get('/status', aiController.getStatus);
   router.get('/context', aiController.getContext);
   router.post('/chat', rateLimiter, aiController.chat);
+  router.post('/reminders/confirm', aiController.confirmReminder);
+  router.post('/reminders/cancel', aiController.cancelReminder);
   router.post('/transcribe', rateLimiter, audioJsonParser, aiController.transcribe);
   router.delete('/session/:sessionId', aiController.resetSession);
   router.get('/proactive', aiController.getProactiveState);

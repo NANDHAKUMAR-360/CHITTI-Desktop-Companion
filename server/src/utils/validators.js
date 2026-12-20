@@ -35,8 +35,10 @@ const VALID_COMMAND_TYPES = [
 const VALID_EVENT_TYPES = [
   'BIRTHDAY',
   'ANNIVERSARY',
+  'WEDDING',
   'FESTIVAL',
   'SPECIAL_OCCASION',
+  'ALARM',
   'PERSONAL',
   'CUSTOM'
 ];
@@ -48,9 +50,100 @@ const VALID_REMINDER_TYPES = [
   'HOURLY',
   'DAILY',
   'WEEKLY',
+  'MONTHLY',
   'YEARLY_BIRTHDAY',
   'CUSTOM'
 ];
+
+const VALID_REMINDER_CATEGORIES = [
+  'WATER',
+  'BIRTHDAY',
+  'WEDDING',
+  'FESTIVAL',
+  'OCCASION',
+  'ALARM',
+  'CUSTOM'
+];
+
+const VALID_ANIMATION_PRESETS = [
+  'DEFAULT',
+  'BIRTHDAY_SPARK',
+  'WEDDING_HEARTS',
+  'FESTIVAL_LANTERN',
+  'OCCASION_STAR',
+  'ALARM_PULSE',
+  'REMINDER_CARD',
+  'WATER_DROP'
+];
+
+const VALID_TEXT_ALIGNS = ['LEFT', 'CENTER', 'RIGHT'];
+const VALID_TEXT_SIZES = ['SMALL', 'MEDIUM', 'LARGE', 'XLARGE'];
+
+function resolveReminderCategoryFromEvent({ type, isAlarm = false } = {}) {
+  const norm = typeof type === 'string' ? type.trim().toUpperCase() : '';
+  if (isAlarm || norm === 'ALARM') return 'ALARM';
+  if (norm === 'BIRTHDAY') return 'BIRTHDAY';
+  if (norm === 'WEDDING' || norm === 'ANNIVERSARY') return 'WEDDING';
+  if (norm === 'FESTIVAL') return 'FESTIVAL';
+  if (norm === 'SPECIAL_OCCASION') return 'OCCASION';
+  return 'CUSTOM';
+}
+
+function resolveDefaultAnimationPreset({ category = null, eventType = null, isAlarm = false } = {}) {
+  const effectiveCat = (category || resolveReminderCategoryFromEvent({ type: eventType, isAlarm })).toUpperCase();
+  switch (effectiveCat) {
+    case 'ALARM':
+      return 'ALARM_PULSE';
+    case 'BIRTHDAY':
+      return 'BIRTHDAY_SPARK';
+    case 'WEDDING':
+      return 'WEDDING_HEARTS';
+    case 'FESTIVAL':
+      return 'FESTIVAL_LANTERN';
+    case 'OCCASION':
+      return 'OCCASION_STAR';
+    case 'WATER':
+      return 'WATER_DROP';
+    default:
+      return 'REMINDER_CARD';
+  }
+}
+
+function validateOptionalTextAlign(raw) {
+  if (raw === undefined || raw === null || raw === '') return undefined;
+  if (typeof raw !== 'string') {
+    throw new AppError(400, 'VALIDATION_ERROR', 'align must be a string');
+  }
+  const upper = raw.trim().toUpperCase();
+  if (!VALID_TEXT_ALIGNS.includes(upper)) {
+    throw new AppError(400, 'VALIDATION_ERROR', `align must be one of: ${VALID_TEXT_ALIGNS.join(', ')}`);
+  }
+  return upper;
+}
+
+function validateOptionalTextSize(raw) {
+  if (raw === undefined || raw === null || raw === '') return undefined;
+  if (typeof raw !== 'string') {
+    throw new AppError(400, 'VALIDATION_ERROR', 'textSize must be a string');
+  }
+  const upper = raw.trim().toUpperCase();
+  if (!VALID_TEXT_SIZES.includes(upper)) {
+    throw new AppError(400, 'VALIDATION_ERROR', `textSize must be one of: ${VALID_TEXT_SIZES.join(', ')}`);
+  }
+  return upper;
+}
+
+function validateOptionalAnimationPreset(raw) {
+  if (raw === undefined || raw === null || raw === '') return undefined;
+  if (typeof raw !== 'string') {
+    throw new AppError(400, 'VALIDATION_ERROR', 'animationPreset must be a string');
+  }
+  const upper = raw.trim().toUpperCase();
+  if (!VALID_ANIMATION_PRESETS.includes(upper)) {
+    throw new AppError(400, 'VALIDATION_ERROR', `animationPreset must be one of: ${VALID_ANIMATION_PRESETS.join(', ')}`);
+  }
+  return upper;
+}
 
 class AppError extends Error {
   constructor(statusCode, code, message, details = null) {
@@ -230,7 +323,12 @@ function validateCommandPayload(type, rawPayload = {}) {
       const title = validateOptionalString(rawPayload.title, 'title', 23, 'CHITTI');
       const durationMs = validateOptionalInt(rawPayload.durationMs, 'durationMs', 500, 60000, 6000);
       const wakeIfSleeping = validateOptionalBool(rawPayload.wakeIfSleeping, 'wakeIfSleeping', true);
-      return { title, text, durationMs, wakeIfSleeping };
+      const align = validateOptionalTextAlign(rawPayload.align);
+      const textSize = validateOptionalTextSize(rawPayload.textSize ?? rawPayload.fontSize);
+      const payload = { title, text, durationMs, wakeIfSleeping };
+      if (align) payload.align = align;
+      if (textSize) payload.textSize = textSize;
+      return payload;
     }
     case 'WAKE':
       return {};
@@ -252,6 +350,10 @@ function validateCommandPayload(type, rawPayload = {}) {
         }
         payload.title = validateOptionalString(rawPayload.title, 'title', 23, 'CHITTI');
         payload.text = text;
+        const align = validateOptionalTextAlign(rawPayload.align);
+        const textSize = validateOptionalTextSize(rawPayload.textSize ?? rawPayload.fontSize);
+        if (align) payload.align = align;
+        if (textSize) payload.textSize = textSize;
       }
       return payload;
     }
@@ -405,6 +507,19 @@ function validateEventInput(body, defaultDeviceId, { partial = false } = {}) {
     out.reminderMinutesBefore = validateOptionalInt(body.reminderMinutesBefore, 'reminderMinutesBefore', 0, 10080, 0);
   }
 
+  if (!partial || body.isAlarm !== undefined) {
+    out.isAlarm = validateOptionalBool(body.isAlarm, 'isAlarm', out.type === 'ALARM');
+  } else if (out.type === 'ALARM') {
+    out.isAlarm = true;
+  }
+
+  if (body.animationPreset !== undefined) {
+    const preset = validateOptionalAnimationPreset(body.animationPreset);
+    if (preset) out.animationPreset = preset;
+  } else if (!partial) {
+    out.animationPreset = resolveDefaultAnimationPreset({ eventType: out.type, isAlarm: Boolean(out.isAlarm) });
+  }
+
   return out;
 }
 
@@ -480,6 +595,56 @@ function validateReminderInput(body, defaultDeviceId, defaultTimezone = 'Asia/Ko
     out.timezone = validateTimezone(body.timezone, defaultTimezone);
   }
 
+  if (body.priority !== undefined) {
+    out.priority = validateOptionalInt(body.priority, 'priority', 1, 4, 2);
+  }
+
+  if (body.persistentUntilTouch !== undefined) {
+    out.persistentUntilTouch = validateOptionalBool(body.persistentUntilTouch, 'persistentUntilTouch', true);
+  }
+
+  if (body.reminderCategory !== undefined) {
+    const cat = typeof body.reminderCategory === 'string' ? body.reminderCategory.trim().toUpperCase() : '';
+    if (!VALID_REMINDER_CATEGORIES.includes(cat)) {
+      throw new AppError(
+        400,
+        'VALIDATION_ERROR',
+        `reminderCategory must be one of: ${VALID_REMINDER_CATEGORIES.join(', ')}`
+      );
+    }
+    out.reminderCategory = cat;
+  }
+
+  if (body.isAlarm !== undefined) {
+    out.isAlarm = validateOptionalBool(body.isAlarm, 'isAlarm', out.reminderCategory === 'ALARM');
+  } else if (out.reminderCategory === 'ALARM') {
+    out.isAlarm = true;
+  }
+
+  if (body.animationPreset !== undefined) {
+    const preset = validateOptionalAnimationPreset(body.animationPreset);
+    if (preset) out.animationPreset = preset;
+  } else if (!partial && (out.reminderCategory || out.isAlarm)) {
+    out.animationPreset = resolveDefaultAnimationPreset({
+      category: out.reminderCategory,
+      isAlarm: Boolean(out.isAlarm)
+    });
+  }
+
+  if (body.dedupeKey !== undefined && body.dedupeKey !== null) {
+    out.dedupeKey = validateOptionalString(body.dedupeKey, 'dedupeKey', 160);
+  }
+
+  if (body.expiresAt !== undefined) {
+    if (body.expiresAt === null || body.expiresAt === '') {
+      out.expiresAt = null;
+    } else if (typeof body.expiresAt === 'string' && Number.isFinite(Date.parse(body.expiresAt))) {
+      out.expiresAt = new Date(Date.parse(body.expiresAt)).toISOString();
+    } else {
+      throw new AppError(400, 'VALIDATION_ERROR', 'expiresAt must be a valid ISO-8601 timestamp or null');
+    }
+  }
+
   return out;
 }
 
@@ -528,6 +693,9 @@ function validateAiChatRequest(body, defaultDeviceId) {
   const executeActions = validateOptionalBool(body.executeActions, 'executeActions', false);
   const rawPrefLang = typeof body.preferredLanguage === 'string' ? body.preferredLanguage.trim().toUpperCase() : '';
   const preferredLanguage = ['ENGLISH', 'TAMIL', 'TANGLISH', 'MIXED'].includes(rawPrefLang) ? rawPrefLang : null;
+  const pendingIntentId = body.pendingIntentId !== undefined && body.pendingIntentId !== null
+    ? validateOptionalString(body.pendingIntentId, 'pendingIntentId', 100)
+    : null;
 
   return {
     deviceId: validateDeviceId(body.deviceId, defaultDeviceId),
@@ -536,7 +704,8 @@ function validateAiChatRequest(body, defaultDeviceId) {
     dispatchEmotion: validateOptionalBool(body.dispatchEmotion, 'dispatchEmotion', false),
     executeActions,
     hasExecuteActions,
-    preferredLanguage
+    preferredLanguage,
+    pendingIntentId
   };
 }
 
@@ -655,6 +824,28 @@ function validateProactiveCheckRequest(body, defaultDeviceId) {
   return { deviceId, clientActive, preferredLanguage };
 }
 
+function validateDashboardSettingsPatch(body, defaultDeviceId) {
+  if (!isPlainObject(body)) {
+    throw new AppError(400, 'INVALID_BODY', 'Request body must be a JSON object');
+  }
+  const deviceId = validateDeviceId(body.deviceId, defaultDeviceId);
+  const patch = {};
+
+  if (body.moodSyncEnabled !== undefined) {
+    patch.moodSyncEnabled = validateOptionalBool(body.moodSyncEnabled, 'moodSyncEnabled');
+  }
+  if (body.displayTextAlign !== undefined) {
+    const align = validateOptionalTextAlign(body.displayTextAlign);
+    if (align) patch.displayTextAlign = align;
+  }
+  if (body.displayTextSize !== undefined) {
+    const size = validateOptionalTextSize(body.displayTextSize);
+    if (size) patch.displayTextSize = size;
+  }
+
+  return { deviceId, patch };
+}
+
 module.exports = {
   VALID_EMOTIONS,
   VALID_PAGES,
@@ -662,10 +853,15 @@ module.exports = {
   VALID_EVENT_TYPES,
   VALID_EVENT_REPEATS,
   VALID_REMINDER_TYPES,
+  VALID_REMINDER_CATEGORIES,
+  VALID_ANIMATION_PRESETS,
+  VALID_TEXT_ALIGNS,
+  VALID_TEXT_SIZES,
   VALID_AI_LANGUAGES,
   VALID_AUDIO_MIME_TYPES,
   AppError,
   isPlainObject,
+  validateOptionalString,
   validateDeviceId,
   validateDeviceStatusPayload,
   validateCreateCommandRequest,
@@ -676,5 +872,8 @@ module.exports = {
   validateAiChatRequest,
   validateAiTranscribeRequest,
   validateProactiveSettingsPatch,
-  validateProactiveCheckRequest
+  validateProactiveCheckRequest,
+  validateDashboardSettingsPatch,
+  resolveReminderCategoryFromEvent,
+  resolveDefaultAnimationPreset
 };

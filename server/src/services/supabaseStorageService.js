@@ -1,6 +1,18 @@
 const https = require('https');
 const { createClient } = require('@supabase/supabase-js');
 const { measureAsync } = require('../utils/timing');
+const {
+  applyCreatePersistentReminder,
+  applyDailyWaterIntakeUpdate,
+  applyExpireReminder,
+  applyHydrationConfigUpdate,
+  applyRecordReminderDismissal,
+  applySnoozeReminder,
+  applyUpdateReminderDisplayState,
+  buildActiveReminderSummary,
+  normalizeReminderPersistenceFields,
+  sortQueuedReminders
+} = require('./reminderStorageHelpers');
 
 function rowsEqual(a, b) {
   return JSON.stringify(a) === JSON.stringify(b);
@@ -123,7 +135,10 @@ class SupabaseStorageService {
       deviceMs: Number.isFinite(cacheTtls.deviceMs) ? cacheTtls.deviceMs : 1000,
       commandMs: Number.isFinite(cacheTtls.commandMs) ? cacheTtls.commandMs : 1000,
       scheduleMs: Number.isFinite(cacheTtls.scheduleMs) ? cacheTtls.scheduleMs : 5000,
-      settingsMs: Number.isFinite(cacheTtls.settingsMs) ? cacheTtls.settingsMs : 5000
+      settingsMs: Number.isFinite(cacheTtls.settingsMs) ? cacheTtls.settingsMs : 5000,
+      hydrationMs: Number.isFinite(cacheTtls.hydrationMs)
+        ? cacheTtls.hydrationMs
+        : (Number.isFinite(cacheTtls.settingsMs) ? cacheTtls.settingsMs : 5000)
     };
     this.client = client || createClient(url, serviceRoleKey, {
       auth: {
@@ -140,12 +155,32 @@ class SupabaseStorageService {
       events: Promise.resolve(),
       reminders: Promise.resolve(),
       reminderLogs: Promise.resolve(),
-      settings: Promise.resolve()
+      settings: Promise.resolve(),
+      hydration: Promise.resolve()
     };
     this.initialized = false;
     this.lastDeviceCloudSyncAt = new Map();
     this.dirtyDevices = new Set();
     this.deviceWriteEpoch = new Map();
+    this.schemaWarnings = new Set();
+    this.optionalMigratedColumns = new Set([
+      'is_alarm',
+      'animation_preset',
+      'expires_at',
+      'persistent_until_touch',
+      'priority',
+      'display_state',
+      'displayed_at',
+      'dismissed_at',
+      'dismiss_source',
+      'last_dismissed_slot',
+      'snooze_until',
+      'reminder_category',
+      'dedupe_key',
+      'processed_op_ids',
+      'reminder_id',
+      'slot_key'
+    ]);
     this.cacheInvalidationEpoch = 0;
     this.inflightReads = new Map();
     this.cache = {
@@ -154,7 +189,8 @@ class SupabaseStorageService {
       events: new Map(),
       reminders: new Map(),
       reminderLogs: new Map(),
-      settings: new Map()
+      settings: new Map(),
+      hydration: new Map()
     };
     this.cacheFetchedAt = {
       devices: new Map(),
@@ -162,12 +198,64 @@ class SupabaseStorageService {
       events: new Map(),
       reminders: new Map(),
       reminderLogs: new Map(),
-      settings: new Map()
+      settings: new Map(),
+      hydration: new Map()
     };
   }
 
   getType() {
     return 'supabase';
+  }
+
+  getSchemaWarnings() {
+    return [...this.schemaWarnings];
+  }
+
+  #isMissingTableError(errMsg, tableName) {
+    if (!errMsg) return false;
+    return (
+      new RegExp(`Could not find the table ['"]?(?:public\\.)?${tableName}['"]?`, 'i').test(errMsg) ||
+      new RegExp(`relation ['"]?(?:public\\.)?${tableName}['"]? does not exist`, 'i').test(errMsg) ||
+      /\b42P01\b|\bPGRST205\b/i.test(errMsg)
+    );
+  }
+
+  #extractMissingOptionalColumn(errMsg) {
+    if (!errMsg) return null;
+    const pgrstMatch = errMsg.match(/Could not find the '([a-z0-9_]+)' column/i);
+    const pgMatch = errMsg.match(/column ["']?([a-z0-9_]+)["']? of relation/i);
+    const col = (pgrstMatch && pgrstMatch[1]) || (pgMatch && pgMatch[1]) || null;
+    if (col && this.optionalMigratedColumns.has(col)) return col;
+    return null;
+  }
+
+  async #upsertWithOptionalColumnFallback(table, rows, upsertOpts, contextLabel) {
+    let workingRows = rows;
+    const stripped = new Set();
+    for (let attempt = 0; attempt <= this.optionalMigratedColumns.size; attempt += 1) {
+      const { error } = await measureAsync('db_write', () =>
+        this.client.from(table).upsert(workingRows, upsertOpts)
+      );
+      if (!error) return;
+      const missingCol = this.#extractMissingOptionalColumn(error.message);
+      if (!missingCol || stripped.has(missingCol)) {
+        throw new Error(`Supabase ${contextLabel} error: ${error.message}`);
+      }
+      stripped.add(missingCol);
+      const warnTag = `${table}.${missingCol}`;
+      if (!this.schemaWarnings.has(warnTag)) {
+        this.schemaWarnings.add(warnTag);
+        this.logger?.warn('Supabase column missing (run migrations 005-007); continuing with compatibility fallback', {
+          table,
+          column: missingCol
+        });
+      }
+      workingRows = workingRows.map((row) => {
+        const copy = { ...row };
+        delete copy[missingCol];
+        return copy;
+      });
+    }
   }
 
   invalidateCache() {
@@ -177,12 +265,14 @@ class SupabaseStorageService {
     this.cache.reminders.clear();
     this.cache.reminderLogs.clear();
     this.cache.settings.clear();
+    this.cache.hydration.clear();
     this.cacheFetchedAt.devices.clear();
     this.cacheFetchedAt.commands.clear();
     this.cacheFetchedAt.events.clear();
     this.cacheFetchedAt.reminders.clear();
     this.cacheFetchedAt.reminderLogs.clear();
     this.cacheFetchedAt.settings.clear();
+    this.cacheFetchedAt.hydration.clear();
     this.lastDeviceCloudSyncAt.clear();
     this.dirtyDevices.clear();
     this.cacheInvalidationEpoch += 1;
@@ -254,11 +344,13 @@ class SupabaseStorageService {
   }
 
   #mapEventFromRow(row) {
+    const type = row.type;
+    const isAlarm = row.is_alarm !== undefined ? Boolean(row.is_alarm) : type === 'ALARM';
     return {
       id: row.id,
       deviceId: row.device_id,
       title: row.title,
-      type: row.type,
+      type,
       date: row.event_date,
       time: row.event_time,
       description: row.description || '',
@@ -267,6 +359,8 @@ class SupabaseStorageService {
       reminderEnabled: Boolean(row.reminder_enabled),
       reminderMinutesBefore: row.reminder_minutes_before || 0,
       linkedReminderId: row.linked_reminder_id || null,
+      isAlarm,
+      animationPreset: row.animation_preset || null,
       createdAt: row.created_at,
       updatedAt: row.updated_at
     };
@@ -286,13 +380,15 @@ class SupabaseStorageService {
       reminder_enabled: Boolean(ev.reminderEnabled),
       reminder_minutes_before: ev.reminderMinutesBefore || 0,
       linked_reminder_id: ev.linkedReminderId || null,
+      is_alarm: Boolean(ev.isAlarm || ev.type === 'ALARM'),
+      animation_preset: ev.animationPreset || null,
       created_at: ev.createdAt,
       updated_at: ev.updatedAt
     };
   }
 
   #mapReminderFromRow(row) {
-    return {
+    return normalizeReminderPersistenceFields({
       id: row.id,
       deviceId: row.device_id,
       title: row.title,
@@ -311,12 +407,26 @@ class SupabaseStorageService {
       lastSlotKey: row.last_slot_key || null,
       lastCommandId: row.last_command_id || null,
       nextRunAt: row.next_run_at || null,
+      persistentUntilTouch: row.persistent_until_touch !== undefined ? Boolean(row.persistent_until_touch) : true,
+      priority: Number.isInteger(row.priority) ? row.priority : 2,
+      displayState: row.display_state || 'IDLE',
+      displayedAt: row.displayed_at || null,
+      dismissedAt: row.dismissed_at || null,
+      dismissSource: row.dismiss_source || null,
+      lastDismissedSlot: row.last_dismissed_slot || null,
+      snoozeUntil: row.snooze_until || null,
+      expiresAt: row.expires_at || null,
+      reminderCategory: row.reminder_category || 'CUSTOM',
+      isAlarm: row.is_alarm !== undefined ? Boolean(row.is_alarm) : row.reminder_category === 'ALARM',
+      animationPreset: row.animation_preset || null,
+      dedupeKey: row.dedupe_key || null,
       createdAt: row.created_at,
       updatedAt: row.updated_at
-    };
+    });
   }
 
-  #mapReminderToRow(rem) {
+  #mapReminderToRow(raw) {
+    const rem = normalizeReminderPersistenceFields(raw);
     return {
       id: rem.id,
       device_id: rem.deviceId,
@@ -336,6 +446,19 @@ class SupabaseStorageService {
       last_slot_key: rem.lastSlotKey || null,
       last_command_id: rem.lastCommandId || null,
       next_run_at: rem.nextRunAt || null,
+      persistent_until_touch: Boolean(rem.persistentUntilTouch),
+      priority: rem.priority,
+      display_state: rem.displayState,
+      displayed_at: rem.displayedAt || null,
+      dismissed_at: rem.dismissedAt || null,
+      dismiss_source: rem.dismissSource || null,
+      last_dismissed_slot: rem.lastDismissedSlot || null,
+      snooze_until: rem.snoozeUntil || null,
+      expires_at: rem.expiresAt || null,
+      reminder_category: rem.reminderCategory,
+      is_alarm: Boolean(rem.isAlarm),
+      animation_preset: rem.animationPreset || null,
+      dedupe_key: rem.dedupeKey || null,
       created_at: rem.createdAt,
       updated_at: rem.updatedAt
     };
@@ -349,7 +472,46 @@ class SupabaseStorageService {
       title: row.title,
       commandId: row.command_id || null,
       slotKey: row.slot_key || null,
-      triggeredAt: row.triggered_at
+      triggeredAt: row.triggered_at,
+      dismissedAt: row.dismissed_at || null,
+      dismissSource: row.dismiss_source || null
+    };
+  }
+
+  #mapHydrationFromRow(row) {
+    if (!row) return null;
+    return {
+      deviceId: row.device_id,
+      waterGoal: row.water_goal ?? 8,
+      waterIntervalMinutes: row.water_interval_minutes ?? 60,
+      waterStartHour: row.water_start_hour ?? 9,
+      waterEndHour: row.water_end_hour ?? 21,
+      waterCount: row.water_count ?? 0,
+      waterDate: row.water_date || null,
+      waterReminderEnabled: row.water_reminder_enabled !== undefined ? Boolean(row.water_reminder_enabled) : true,
+      persistentUntilTouch: row.persistent_until_touch !== undefined ? Boolean(row.persistent_until_touch) : true,
+      lastReminderSlot: row.last_reminder_slot || null,
+      lastLoggedAt: row.last_logged_at || null,
+      processedOpIds: Array.isArray(row.processed_op_ids) ? row.processed_op_ids : [],
+      updatedAt: row.updated_at || null
+    };
+  }
+
+  #mapHydrationToRow(state) {
+    return {
+      device_id: state.deviceId,
+      water_goal: state.waterGoal,
+      water_interval_minutes: state.waterIntervalMinutes,
+      water_start_hour: state.waterStartHour,
+      water_end_hour: state.waterEndHour,
+      water_count: state.waterCount,
+      water_date: state.waterDate || null,
+      water_reminder_enabled: Boolean(state.waterReminderEnabled),
+      persistent_until_touch: Boolean(state.persistentUntilTouch),
+      last_reminder_slot: state.lastReminderSlot || null,
+      last_logged_at: state.lastLoggedAt || null,
+      processed_op_ids: Array.isArray(state.processedOpIds) ? state.processedOpIds : [],
+      updated_at: state.updatedAt
     };
   }
 
@@ -847,10 +1009,12 @@ class SupabaseStorageService {
       }
 
       if (changedRows.length > 0) {
-        const { error: upErr } = await this.client
-          .from('chitti_calendar_events')
-          .upsert(changedRows, { onConflict: 'id' });
-        if (upErr) throw new Error(`Supabase upsert events error: ${upErr.message}`);
+        await this.#upsertWithOptionalColumnFallback(
+          'chitti_calendar_events',
+          changedRows,
+          { onConflict: 'id' },
+          'upsert events'
+        );
       }
 
       this.cache.events.set(deviceId, structuredClone(nextList));
@@ -903,10 +1067,12 @@ class SupabaseStorageService {
       }
 
       if (changedRows.length > 0) {
-        const { error: upErr } = await this.client
-          .from('chitti_reminders')
-          .upsert(changedRows, { onConflict: 'id' });
-        if (upErr) throw new Error(`Supabase upsert reminders error: ${upErr.message}`);
+        await this.#upsertWithOptionalColumnFallback(
+          'chitti_reminders',
+          changedRows,
+          { onConflict: 'id' },
+          'upsert reminders'
+        );
       }
 
       this.cache.reminders.set(deviceId, structuredClone(nextList));
@@ -925,18 +1091,22 @@ class SupabaseStorageService {
 
   async appendReminderLog(deviceId, entry) {
     return this.#serialized('reminderLogs', async () => {
-      const { error } = await this.client
-        .from('chitti_reminder_logs')
-        .upsert({
+      await this.#upsertWithOptionalColumnFallback(
+        'chitti_reminder_logs',
+        [{
           id: entry.id,
           device_id: deviceId,
           reminder_id: entry.reminderId || null,
           title: entry.title,
           command_id: entry.commandId || null,
           slot_key: entry.slotKey || null,
-          triggered_at: entry.triggeredAt
-        }, { onConflict: 'id', ignoreDuplicates: true });
-      if (error) throw new Error(`Supabase appendReminderLog error: ${error.message}`);
+          triggered_at: entry.triggeredAt,
+          dismissed_at: entry.dismissedAt || null,
+          dismiss_source: entry.dismissSource || null
+        }],
+        { onConflict: 'id', ignoreDuplicates: true },
+        'appendReminderLog'
+      );
 
       if (this.cache.reminderLogs.has(deviceId)) {
         const currentLogs = this.cache.reminderLogs.get(deviceId) || [];
@@ -946,6 +1116,104 @@ class SupabaseStorageService {
       }
       return structuredClone(entry);
     });
+  }
+
+  async createPersistentReminder(deviceId, reminder, options = {}) {
+    return this.mutateReminders(deviceId, (list) =>
+      applyCreatePersistentReminder(list, deviceId, reminder, options)
+    );
+  }
+
+  async updateReminderDisplayState(deviceId, reminderId, patch) {
+    return this.mutateReminders(deviceId, (list) =>
+      applyUpdateReminderDisplayState(list, reminderId, patch)
+    );
+  }
+
+  async recordReminderDismissal(deviceId, reminderId, dismissal = {}) {
+    const { returnMeta = false, ...dismissOpts } = dismissal || {};
+    let meta = { deduplicated: false, stale: false };
+    const updated = await this.mutateReminders(deviceId, (list) => {
+      const applied = applyRecordReminderDismissal(list, reminderId, dismissOpts);
+      meta = { deduplicated: Boolean(applied.deduplicated), stale: Boolean(applied.stale) };
+      return applied;
+    });
+
+    if (!meta.stale) {
+      await this.#serialized('reminderLogs', async () => {
+        const effectiveSlot = updated.lastDismissedSlot || updated.lastSlotKey || null;
+        const logTable = this.client.from('chitti_reminder_logs');
+        if (typeof logTable.update === 'function') {
+          let query = logTable
+            .update({
+              dismissed_at: updated.dismissedAt,
+              dismiss_source: updated.dismissSource
+            })
+            .eq('device_id', deviceId)
+            .eq('reminder_id', reminderId);
+          if (effectiveSlot) {
+            query = query.eq('slot_key', effectiveSlot);
+          }
+          const { error } = await measureAsync('db_write', () => query);
+          if (error) {
+            const missingCol = this.#extractMissingOptionalColumn(error.message);
+            if (missingCol) {
+              const warnTag = `chitti_reminder_logs.${missingCol}`;
+              if (!this.schemaWarnings.has(warnTag)) {
+                this.schemaWarnings.add(warnTag);
+                this.logger?.warn('Supabase reminder log column missing (run migration 005); skipping log dismissal update', {
+                  column: missingCol
+                });
+              }
+            } else {
+              throw new Error(`Supabase update reminder log dismissal error: ${error.message}`);
+            }
+          }
+        }
+
+        if (this.cache.reminderLogs.has(deviceId)) {
+          const currentLogs = this.cache.reminderLogs.get(deviceId) || [];
+          const nextLogs = currentLogs.map((entry) => {
+            if (entry.reminderId !== reminderId) return entry;
+            if (effectiveSlot && entry.slotKey && entry.slotKey !== effectiveSlot) return entry;
+            return {
+              ...entry,
+              dismissedAt: updated.dismissedAt,
+              dismissSource: updated.dismissSource
+            };
+          });
+          this.cache.reminderLogs.set(deviceId, nextLogs);
+        }
+      });
+    }
+
+    if (returnMeta) {
+      return { reminder: updated, ...meta };
+    }
+    return updated;
+  }
+
+  async getActiveReminderState(deviceId, options = {}) {
+    const reminders = await this.getReminders(deviceId, options);
+    return buildActiveReminderSummary(reminders);
+  }
+
+  async getQueuedReminders(deviceId, { includeDisplayed = false, ...options } = {}) {
+    const reminders = await this.getReminders(deviceId, options);
+    const states = includeDisplayed ? new Set(['DISPLAYED', 'QUEUED']) : new Set(['QUEUED']);
+    return sortQueuedReminders(reminders.filter((r) => states.has(r.displayState)));
+  }
+
+  async snoozeReminder(deviceId, reminderId, snoozeOptions) {
+    return this.mutateReminders(deviceId, (list) =>
+      applySnoozeReminder(list, reminderId, snoozeOptions)
+    );
+  }
+
+  async expireReminder(deviceId, reminderId, expireOptions = {}) {
+    return this.mutateReminders(deviceId, (list) =>
+      applyExpireReminder(list, reminderId, expireOptions)
+    );
   }
 
   async getSchedules(deviceId, { refresh = false, throwOnError = false } = {}) {
@@ -1020,6 +1288,83 @@ class SupabaseStorageService {
       this.cache.settings.set(deviceId, structuredClone(stored));
       this.cacheFetchedAt.settings.set(deviceId, this.nowFn());
       return stored;
+    });
+  }
+
+  async getHydrationState(deviceId, { refresh = false, throwOnError = false, forceRemote = false } = {}) {
+    return this.#readWithCache({
+      bucket: 'hydration',
+      deviceId,
+      ttlMs: this.ttls.hydrationMs,
+      refresh,
+      throwOnError,
+      forceRemote,
+      fetchRemote: async () => {
+        const { data, error } = await this.client
+          .from('chitti_hydration_state')
+          .select('*')
+          .eq('device_id', deviceId)
+          .maybeSingle();
+        if (error) {
+          if (this.#isMissingTableError(error.message, 'chitti_hydration_state')) {
+            const warnTag = 'chitti_hydration_state.missing_table';
+            if (!this.schemaWarnings.has(warnTag)) {
+              this.schemaWarnings.add(warnTag);
+              this.logger?.warn('Supabase table chitti_hydration_state missing (run migration 005); using default hydration state');
+            }
+            return null;
+          }
+          throw new Error(`Supabase getHydrationState error: ${error.message}`);
+        }
+        return this.#mapHydrationFromRow(data);
+      }
+    });
+  }
+
+  async saveHydrationConfig(deviceId, configPatch) {
+    return this.#serialized('hydration', async () => {
+      const current = await this.getHydrationState(deviceId, {
+        refresh: true,
+        throwOnError: true,
+        forceRemote: true
+      });
+      const nowIso = new Date(this.nowFn()).toISOString();
+      const updated = applyHydrationConfigUpdate(current, deviceId, configPatch, nowIso);
+      await this.#upsertWithOptionalColumnFallback(
+        'chitti_hydration_state',
+        [this.#mapHydrationToRow(updated)],
+        { onConflict: 'device_id' },
+        'saveHydrationConfig'
+      );
+      this.cache.hydration.set(deviceId, structuredClone(updated));
+      this.cacheFetchedAt.hydration.set(deviceId, this.nowFn());
+      return structuredClone(updated);
+    });
+  }
+
+  async updateDailyWaterIntake(deviceId, intakePatch) {
+    return this.#serialized('hydration', async () => {
+      const current = await this.getHydrationState(deviceId, {
+        refresh: true,
+        throwOnError: true,
+        forceRemote: true
+      });
+      const nowIso = new Date(this.nowFn()).toISOString();
+      const { _deduplicatedOp, ...cleanUpdated } = applyDailyWaterIntakeUpdate(current, deviceId, intakePatch, nowIso);
+      if (!_deduplicatedOp) {
+        await this.#upsertWithOptionalColumnFallback(
+          'chitti_hydration_state',
+          [this.#mapHydrationToRow(cleanUpdated)],
+          { onConflict: 'device_id' },
+          'updateDailyWaterIntake'
+        );
+      }
+      this.cache.hydration.set(deviceId, structuredClone(cleanUpdated));
+      this.cacheFetchedAt.hydration.set(deviceId, this.nowFn());
+      return {
+        ...structuredClone(cleanUpdated),
+        deduplicatedOp: Boolean(_deduplicatedOp)
+      };
     });
   }
 }

@@ -33,7 +33,15 @@ const NAV_ITEMS = [
 ];
 
 export default function Sidebar({ open, onClose }) {
-  const { deviceOnline, backendOnline, replayIntro, authState, lockDashboard } = useChitti();
+  const {
+    deviceOnline,
+    connectivityState,
+    oledState,
+    backendOnline,
+    replayIntro,
+    authState,
+    lockDashboard
+  } = useChitti();
   const [collapsed, setCollapsed] = useState(() => {
     try {
       return localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === 'true';
@@ -158,7 +166,7 @@ export default function Sidebar({ open, onClose }) {
           <div
             title={
               collapsed
-                ? `Backend: ${backendOnline ? 'Connected' : 'Offline'} | ESP32-S3: ${deviceOnline ? 'Online' : 'Offline'}`
+                ? `Backend: ${backendOnline ? 'Connected' : 'Offline'} | ESP32-S3: ${connectivityState} | OLED: ${oledState}`
                 : undefined
             }
             className={`rounded-2xl border border-slate-800/85 bg-[#080e1f] text-xs ${
@@ -190,7 +198,32 @@ export default function Sidebar({ open, onClose }) {
                 }`}
               />
               <span className={`font-medium ${deviceOnline ? 'text-emerald-300' : 'text-slate-400'} ${collapsed ? 'lg:hidden' : ''}`}>
-                {deviceOnline ? 'Online' : 'Offline'}
+                {connectivityState === 'ONLINE' ? 'Online' : (connectivityState === 'OFFLINE' ? 'Offline' : 'Unknown')}
+              </span>
+            </div>
+            <div className={`mt-1.5 flex items-center ${collapsed ? 'hidden' : 'justify-between'}`}>
+              <span className="flex items-center gap-1.5 text-slate-400">
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    oledState === 'SLEEPING'
+                      ? 'bg-indigo-400'
+                      : oledState === 'AWAKE'
+                        ? 'bg-emerald-400'
+                        : 'bg-slate-500'
+                  }`}
+                />
+                OLED Screen
+              </span>
+              <span
+                className={`font-medium ${
+                  oledState === 'SLEEPING'
+                    ? 'text-indigo-200'
+                    : oledState === 'AWAKE'
+                      ? 'text-emerald-300'
+                      : 'text-slate-400'
+                }`}
+              >
+                {oledState === 'SLEEPING' ? 'Sleeping' : (oledState === 'AWAKE' ? 'Awake' : 'Unknown')}
               </span>
             </div>
           </div>

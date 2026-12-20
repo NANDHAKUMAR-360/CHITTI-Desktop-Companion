@@ -1,5 +1,14 @@
 const crypto = require('crypto');
-const { AppError } = require('../utils/validators');
+const {
+  AppError,
+  resolveReminderCategoryFromEvent,
+  resolveDefaultAnimationPreset
+} = require('../utils/validators');
+const {
+  enforceQueueCapacity,
+  normalizeReminderPersistenceFields,
+  validateOptionalIsoTimestamp
+} = require('./reminderStorageHelpers');
 
 function getZonedParts(dateObj, timeZone = 'Asia/Kolkata') {
   const fmt = new Intl.DateTimeFormat('en-US', {
@@ -73,7 +82,16 @@ function doesCalendarEventMatchDate(ev, dateStr) {
   if (ev.date === dateStr) return true;
   if (dateStr < ev.date) return false;
   if (ev.repeat === 'DAILY') return true;
-  if (ev.repeat === 'YEARLY') return ev.date.slice(5) === dateStr.slice(5);
+  if (ev.repeat === 'YEARLY') {
+    if (ev.date.slice(5) === dateStr.slice(5)) return true;
+    // Handle Feb 29 leap-day events gracefully on non-leap years (match Feb 28)
+    if (ev.date.slice(5) === '02-29' && dateStr.slice(5) === '02-28') {
+      const y = Number.parseInt(dateStr.slice(0, 4), 10);
+      const isLeap = (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+      return !isLeap;
+    }
+    return false;
+  }
   if (ev.repeat === 'WEEKLY') {
     const [y1, m1, d1] = ev.date.split('-').map(Number);
     const [y2, m2, d2] = dateStr.split('-').map(Number);
@@ -158,6 +176,34 @@ function computeNextRunEpochMs(reminder, afterEpochMs, { allowCurrentMinute = fa
       break;
     }
 
+    case 'MONTHLY': {
+      if (startEpoch > threshold) {
+        nextEpoch = startEpoch;
+      } else {
+        const [, , origDayStr] = reminder.startDate.split('-');
+        const origDay = Number.parseInt(origDayStr, 10);
+        const nowParts = getZonedParts(new Date(afterEpochMs), tz);
+        let yr = nowParts.year;
+        let mo = nowParts.month;
+        for (let i = 0; i < 24; i += 1) {
+          const daysInMonth = new Date(Date.UTC(yr, mo, 0)).getUTCDate();
+          const effDay = Math.min(origDay, daysInMonth);
+          const candDate = `${yr}-${String(mo).padStart(2, '0')}-${String(effDay).padStart(2, '0')}`;
+          const candEpoch = zonedDateTimeToEpochMs(candDate, reminder.startTime, tz);
+          if (candEpoch > threshold && candEpoch >= startEpoch) {
+            nextEpoch = candEpoch;
+            break;
+          }
+          mo += 1;
+          if (mo > 12) {
+            mo = 1;
+            yr += 1;
+          }
+        }
+      }
+      break;
+    }
+
     case 'YEARLY_BIRTHDAY': {
       if (startEpoch > threshold) {
         nextEpoch = startEpoch;
@@ -189,22 +235,75 @@ function computeNextRunEpochMs(reminder, afterEpochMs, { allowCurrentMinute = fa
   return nextEpoch;
 }
 
-function createScheduleService({ storage, commandService, deviceService, config, logger }) {
+function createScheduleService({
+  storage,
+  commandService,
+  deviceService,
+  reminderQueueService = null,
+  config,
+  logger,
+  nowFn = () => Date.now()
+}) {
   let schedulerTimer = null;
   let tickRunning = false;
 
-  async function resolveSyncStatus(deviceId, lastCommandId, deviceViewOverride = null) {
+  function resolveUserLifecycleStatus(rem) {
+    if (!rem) return 'SCHEDULED';
+    if (rem.displayState === 'DISMISSED') {
+      if (rem.dismissSource === 'DASHBOARD') return 'DISMISSED_DASHBOARD';
+      if (rem.dismissSource === 'AUTO_EXPIRED') return 'DISMISSED_AUTO_EXPIRED';
+      return 'DISMISSED_TOUCH';
+    }
+    if (rem.displayState === 'DISPLAYED') return 'DISPLAYED';
+    if (rem.displayState === 'SNOOZED') return 'SNOOZED';
+    if (rem.displayState === 'EXPIRED') return 'EXPIRED';
+    if (rem.displayState === 'QUEUED') return 'QUEUED';
+    return 'SCHEDULED';
+  }
+
+  async function resolveLifecycle(deviceId, lastCommandId, deviceViewOverride = null, reminderRecord = null) {
     const deviceView = deviceViewOverride || await deviceService.getDeviceStatus(deviceId, { refresh: false });
+    const userStatus = resolveUserLifecycleStatus(reminderRecord);
     if (!lastCommandId) {
-      return deviceView.online ? 'SAVED_ONLY' : 'DEVICE_OFFLINE';
+      if (reminderRecord?.displayState === 'EXPIRED') {
+        return { syncStatus: 'EXPIRED', transportStatus: 'EXPIRED', userStatus };
+      }
+      if (reminderRecord?.displayState === 'QUEUED') {
+        const st = deviceView.online ? 'QUEUED' : 'DEVICE_OFFLINE';
+        return { syncStatus: deviceView.online ? 'WAITING_FOR_DEVICE' : 'DEVICE_OFFLINE', transportStatus: st, userStatus };
+      }
+      const base = deviceView.online ? 'SAVED_ONLY' : 'DEVICE_OFFLINE';
+      return { syncStatus: base, transportStatus: base, userStatus };
     }
     const cmd = await commandService.getCommandById(deviceId, lastCommandId, { refresh: false });
     if (!cmd) {
-      return deviceView.online ? 'WAITING_FOR_DEVICE' : 'DEVICE_OFFLINE';
+      const base = deviceView.online ? 'WAITING_FOR_DEVICE' : 'DEVICE_OFFLINE';
+      return { syncStatus: base, transportStatus: deviceView.online ? 'PENDING' : 'DEVICE_OFFLINE', userStatus };
     }
-    if (cmd.status === 'ACKNOWLEDGED') return 'ACKNOWLEDGED';
-    if (cmd.status === 'DELIVERED') return 'DELIVERED';
-    return deviceView.online ? 'WAITING_FOR_DEVICE' : 'DEVICE_OFFLINE';
+    if (cmd.status === 'FAILED') {
+      return { syncStatus: 'FAILED', transportStatus: 'FAILED', userStatus };
+    }
+    if (cmd.status === 'ACKNOWLEDGED') {
+      return { syncStatus: 'ACKNOWLEDGED', transportStatus: 'ACKNOWLEDGED', userStatus };
+    }
+    if (cmd.status === 'DELIVERED') {
+      const retrying = (cmd.deliveryCount || 0) > 1;
+      const st = retrying ? 'RETRYING' : 'DELIVERED';
+      return { syncStatus: st, transportStatus: st, userStatus };
+    }
+    if (reminderRecord?.displayState === 'EXPIRED') {
+      return { syncStatus: 'EXPIRED', transportStatus: 'EXPIRED', userStatus };
+    }
+    return {
+      syncStatus: deviceView.online ? 'WAITING_FOR_DEVICE' : 'DEVICE_OFFLINE',
+      transportStatus: deviceView.online ? 'PENDING' : 'DEVICE_OFFLINE',
+      userStatus
+    };
+  }
+
+  async function resolveSyncStatus(deviceId, lastCommandId, deviceViewOverride = null, reminderRecord = null) {
+    const lifecycle = await resolveLifecycle(deviceId, lastCommandId, deviceViewOverride, reminderRecord);
+    return lifecycle.syncStatus;
   }
 
   async function decorateEvent(ev, deviceViewOverride = null, remindersOverride = null) {
@@ -213,28 +312,41 @@ function createScheduleService({ storage, commandService, deviceService, config,
       : { online: Boolean(deviceViewOverride) };
     const deviceOnline = Boolean(deviceView.online);
     let syncStatus = deviceOnline ? 'SAVED_ONLY' : 'DEVICE_OFFLINE';
+    let transportStatus = syncStatus;
+    let userStatus = 'SCHEDULED';
     if (ev.linkedReminderId) {
       const reminders = Array.isArray(remindersOverride)
         ? remindersOverride
         : await storage.getReminders(ev.deviceId);
       const linked = reminders.find((r) => r.id === ev.linkedReminderId);
       if (linked?.lastCommandId) {
-        syncStatus = await resolveSyncStatus(ev.deviceId, linked.lastCommandId, deviceView);
+        const lifecycle = await resolveLifecycle(ev.deviceId, linked.lastCommandId, deviceView, linked);
+        syncStatus = lifecycle.syncStatus;
+        transportStatus = lifecycle.transportStatus;
+        userStatus = lifecycle.userStatus;
       } else if (linked) {
         syncStatus = deviceOnline ? 'WAITING_FOR_DEVICE' : 'DEVICE_OFFLINE';
+        transportStatus = linked.displayState === 'QUEUED'
+          ? (deviceOnline ? 'QUEUED' : 'DEVICE_OFFLINE')
+          : (deviceOnline ? 'PENDING' : 'DEVICE_OFFLINE');
+        userStatus = resolveUserLifecycleStatus(linked);
       }
     }
     return {
       ...ev,
-      syncStatus
+      syncStatus,
+      transportStatus,
+      userStatus
     };
   }
 
   async function decorateReminder(rem, deviceViewOverride = null) {
-    const syncStatus = await resolveSyncStatus(rem.deviceId, rem.lastCommandId, deviceViewOverride);
+    const lifecycle = await resolveLifecycle(rem.deviceId, rem.lastCommandId, deviceViewOverride, rem);
     return {
       ...rem,
-      syncStatus
+      syncStatus: lifecycle.syncStatus,
+      transportStatus: lifecycle.transportStatus,
+      userStatus: lifecycle.userStatus
     };
   }
 
@@ -297,6 +409,13 @@ function createScheduleService({ storage, commandService, deviceService, config,
   async function createEvent(input) {
     const nowIso = new Date().toISOString();
     const id = crypto.randomUUID();
+    const isAlarm = Boolean(input.isAlarm || input.type === 'ALARM');
+    const reminderCategory = resolveReminderCategoryFromEvent({ type: input.type, isAlarm });
+    const animationPreset = input.animationPreset || resolveDefaultAnimationPreset({
+      category: reminderCategory,
+      eventType: input.type,
+      isAlarm
+    });
 
     let event = {
       id,
@@ -310,6 +429,8 @@ function createScheduleService({ storage, commandService, deviceService, config,
       repeat: input.repeat || 'NONE',
       reminderEnabled: Boolean(input.reminderEnabled),
       reminderMinutesBefore: input.reminderMinutesBefore || 0,
+      isAlarm,
+      animationPreset,
       linkedReminderId: null,
       createdAt: nowIso,
       updatedAt: nowIso
@@ -323,12 +444,15 @@ function createScheduleService({ storage, commandService, deviceService, config,
     let createdReminder = null;
     if (input.reminderEnabled) {
       try {
-        const sched = computeEventReminderSchedule(input);
+        const sched = computeEventReminderSchedule(event);
+        const remMsg = isAlarm && input.description
+          ? input.description
+          : (input.personName ? `${input.title} (${input.personName})` : (input.description || input.title));
         createdReminder = await createReminder({
           deviceId: input.deviceId,
-          title: input.title,
-          message: input.personName ? `${input.title} (${input.personName})` : input.title,
-          type: mapEventRepeatToReminderType(input),
+          title: isAlarm ? `ALARM: ${input.title}`.slice(0, 80) : input.title,
+          message: remMsg.slice(0, 127),
+          type: mapEventRepeatToReminderType(event),
           startDate: sched.startDate,
           startTime: sched.startTime,
           endDate: null,
@@ -336,6 +460,10 @@ function createScheduleService({ storage, commandService, deviceService, config,
           repeatDaysOfWeek: [],
           enabled: true,
           timezone: sched.timezone,
+          priority: isAlarm ? 4 : (event.type === 'BIRTHDAY' ? 3 : 2),
+          reminderCategory,
+          isAlarm,
+          animationPreset,
           sourceEventId: id
         });
 
@@ -398,9 +526,20 @@ function createScheduleService({ storage, commandService, deviceService, config,
       throw new AppError(404, 'EVENT_NOT_FOUND', `Event not found: ${eventId}`);
     }
 
+    const nextType = patch.type !== undefined ? patch.type : current.type;
+    const isAlarm = patch.isAlarm !== undefined ? Boolean(patch.isAlarm || nextType === 'ALARM') : (nextType === 'ALARM' || Boolean(current.isAlarm));
+    const reminderCategory = resolveReminderCategoryFromEvent({ type: nextType, isAlarm });
+    const animationPreset = patch.animationPreset !== undefined
+      ? patch.animationPreset
+      : (patch.type !== undefined || patch.isAlarm !== undefined
+          ? resolveDefaultAnimationPreset({ category: reminderCategory, eventType: nextType, isAlarm })
+          : (current.animationPreset || resolveDefaultAnimationPreset({ category: reminderCategory, eventType: nextType, isAlarm })));
+
     const merged = {
       ...current,
       ...patch,
+      isAlarm,
+      animationPreset,
       id: current.id,
       deviceId: current.deviceId,
       updatedAt: new Date().toISOString()
@@ -409,15 +548,24 @@ function createScheduleService({ storage, commandService, deviceService, config,
     let createdNewReminder = null;
     if (merged.reminderEnabled) {
       const sched = computeEventReminderSchedule(merged);
+      const remMsg = isAlarm && merged.description
+        ? merged.description
+        : (merged.personName ? `${merged.title} (${merged.personName})` : (merged.description || merged.title));
+      const remTitle = isAlarm ? `ALARM: ${merged.title}`.slice(0, 80) : merged.title;
+      const remPriority = isAlarm ? 4 : (merged.type === 'BIRTHDAY' ? 3 : 2);
       if (merged.linkedReminderId) {
         try {
           await updateReminder(deviceId, merged.linkedReminderId, {
-            title: merged.title,
-            message: merged.personName ? `${merged.title} (${merged.personName})` : merged.title,
+            title: remTitle,
+            message: remMsg.slice(0, 127),
             type: mapEventRepeatToReminderType(merged),
             startDate: sched.startDate,
             startTime: sched.startTime,
             timezone: sched.timezone,
+            priority: remPriority,
+            reminderCategory,
+            isAlarm,
+            animationPreset,
             enabled: true
           });
         } catch (err) {
@@ -431,8 +579,8 @@ function createScheduleService({ storage, commandService, deviceService, config,
       if (!merged.linkedReminderId) {
         createdNewReminder = await createReminder({
           deviceId,
-          title: merged.title,
-          message: merged.personName ? `${merged.title} (${merged.personName})` : merged.title,
+          title: remTitle,
+          message: remMsg.slice(0, 127),
           type: mapEventRepeatToReminderType(merged),
           startDate: sched.startDate,
           startTime: sched.startTime,
@@ -441,6 +589,10 @@ function createScheduleService({ storage, commandService, deviceService, config,
           repeatDaysOfWeek: [],
           enabled: true,
           timezone: sched.timezone,
+          priority: remPriority,
+          reminderCategory,
+          isAlarm,
+          animationPreset,
           sourceEventId: merged.id
         });
         merged.linkedReminderId = createdNewReminder.id;
@@ -520,9 +672,15 @@ function createScheduleService({ storage, commandService, deviceService, config,
   }
 
   async function createReminder(input) {
-    const nowMs = Date.now();
+    const nowMs = nowFn();
     const nowIso = new Date(nowMs).toISOString();
-    const reminder = {
+    const isAlarm = Boolean(input.isAlarm || input.reminderCategory === 'ALARM');
+    const reminderCategory = input.reminderCategory || (isAlarm ? 'ALARM' : (input.type === 'YEARLY_BIRTHDAY' ? 'BIRTHDAY' : 'CUSTOM'));
+    const animationPreset = input.animationPreset || resolveDefaultAnimationPreset({
+      category: reminderCategory,
+      isAlarm
+    });
+    const reminder = normalizeReminderPersistenceFields({
       id: crypto.randomUUID(),
       deviceId: input.deviceId,
       title: input.title,
@@ -541,14 +699,25 @@ function createScheduleService({ storage, commandService, deviceService, config,
       lastSlotKey: null,
       lastCommandId: null,
       nextRunAt: null,
+      persistentUntilTouch: input.persistentUntilTouch !== undefined ? Boolean(input.persistentUntilTouch) : true,
+      priority: Number.isInteger(input.priority) ? input.priority : (isAlarm ? 4 : (input.type === 'YEARLY_BIRTHDAY' ? 3 : 2)),
+      displayState: input.displayState || 'IDLE',
+      expiresAt: validateOptionalIsoTimestamp(input.expiresAt, 'expiresAt'),
+      reminderCategory,
+      isAlarm,
+      animationPreset,
+      dedupeKey: input.dedupeKey || null,
       createdAt: nowIso,
       updatedAt: nowIso
-    };
+    });
 
     const nextEpoch = computeNextRunEpochMs(reminder, nowMs, { allowCurrentMinute: true });
     reminder.nextRunAt = nextEpoch !== null ? new Date(nextEpoch).toISOString() : null;
 
     await storage.mutateReminders(input.deviceId, (list) => {
+      if (reminder.dedupeKey && list.some((r) => (r.dedupeKey || null) === reminder.dedupeKey)) {
+        throw new AppError(409, 'DUPLICATE_REMINDER', `Reminder already exists for dedupeKey: ${reminder.dedupeKey}`);
+      }
       list.push(reminder);
       return { nextList: list, result: reminder };
     });
@@ -557,6 +726,7 @@ function createScheduleService({ storage, commandService, deviceService, config,
       reminderId: reminder.id,
       deviceId: reminder.deviceId,
       type: reminder.type,
+      priority: reminder.priority,
       nextRunAt: reminder.nextRunAt
     });
 
@@ -570,14 +740,26 @@ function createScheduleService({ storage, commandService, deviceService, config,
       throw new AppError(404, 'REMINDER_NOT_FOUND', `Reminder not found: ${reminderId}`);
     }
 
-    const nowMs = Date.now();
-    const updated = {
+    const nowMs = nowFn();
+    const nextCategory = patch.reminderCategory !== undefined
+      ? patch.reminderCategory
+      : (patch.isAlarm ? 'ALARM' : (current.reminderCategory || 'CUSTOM'));
+    const nextIsAlarm = patch.isAlarm !== undefined ? Boolean(patch.isAlarm) : (nextCategory === 'ALARM' || Boolean(current.isAlarm));
+    const nextAnim = patch.animationPreset !== undefined
+      ? patch.animationPreset
+      : (patch.reminderCategory !== undefined || patch.isAlarm !== undefined
+          ? resolveDefaultAnimationPreset({ category: nextCategory, isAlarm: nextIsAlarm })
+          : current.animationPreset);
+    const updated = normalizeReminderPersistenceFields({
       ...current,
       ...patch,
+      reminderCategory: nextCategory,
+      isAlarm: nextIsAlarm,
+      animationPreset: nextAnim,
       id: current.id,
       deviceId: current.deviceId,
       updatedAt: new Date(nowMs).toISOString()
-    };
+    });
 
     if (updated.endDate && updated.endDate < updated.startDate) {
       throw new AppError(400, 'VALIDATION_ERROR', 'endDate cannot be earlier than startDate');
@@ -585,6 +767,23 @@ function createScheduleService({ storage, commandService, deviceService, config,
 
     const nextEpoch = computeNextRunEpochMs(updated, nowMs, { allowCurrentMinute: true });
     updated.nextRunAt = nextEpoch !== null ? new Date(nextEpoch).toISOString() : null;
+
+    const scheduleChanged =
+      (patch.startDate !== undefined && patch.startDate !== current.startDate) ||
+      (patch.startTime !== undefined && patch.startTime !== current.startTime) ||
+      (patch.type !== undefined && patch.type !== current.type);
+    if (scheduleChanged && patch.displayState === undefined && ['DISMISSED', 'EXPIRED'].includes(updated.displayState)) {
+      const nextSlotKey = nextEpoch !== null
+        ? getZonedParts(new Date(nextEpoch), updated.timezone || config.defaultTimezone || 'Asia/Kolkata').slotKey
+        : null;
+      if (nextSlotKey && nextSlotKey !== updated.lastSlotKey) {
+        updated.displayState = 'IDLE';
+        updated.displayedAt = null;
+        updated.dismissedAt = null;
+        updated.dismissSource = null;
+        updated.snoozeUntil = null;
+      }
+    }
 
     await storage.mutateReminders(deviceId, (list) => {
       const nextList = list.map((r) => (r.id === reminderId ? updated : r));
@@ -642,34 +841,85 @@ function createScheduleService({ storage, commandService, deviceService, config,
     const triggered = [];
 
     try {
+      if (reminderQueueService && typeof reminderQueueService.processDueSnoozesAndExpiries === 'function') {
+        await reminderQueueService.processDueSnoozesAndExpiries(nowMs);
+      }
+
       const deviceIds = await storage.listReminderDeviceIds();
       for (const deviceId of deviceIds) {
         try {
           const dueEntries = await storage.mutateReminders(deviceId, (list) => {
             const fired = [];
-            const nextList = list.map((rem) => {
-              if (!rem.enabled || !rem.nextRunAt) return rem;
+            let workingList = list.map(normalizeReminderPersistenceFields);
+
+            for (let i = 0; i < workingList.length; i += 1) {
+              const rem = workingList[i];
+              if (rem.expiresAt && Number.isFinite(Date.parse(rem.expiresAt)) && nowMs >= Date.parse(rem.expiresAt)) {
+                if (rem.displayState !== 'EXPIRED' && rem.displayState !== 'DISMISSED') {
+                  workingList[i] = {
+                    ...rem,
+                    displayState: 'EXPIRED',
+                    enabled: false,
+                    nextRunAt: null,
+                    snoozeUntil: null,
+                    updatedAt: new Date(nowMs).toISOString()
+                  };
+                }
+                continue;
+              }
+              if (!rem.enabled || !rem.nextRunAt) continue;
               const dueEpoch = Date.parse(rem.nextRunAt);
-              if (!Number.isFinite(dueEpoch) || nowMs < dueEpoch) return rem;
+              if (!Number.isFinite(dueEpoch) || nowMs < dueEpoch) continue;
 
               const tz = rem.timezone || config.defaultTimezone || 'Asia/Kolkata';
               const slotKey = getZonedParts(new Date(dueEpoch), tz).slotKey;
-              if (rem.lastSlotKey === slotKey) {
-                // Already triggered for this exact slot (restart duplicate guard)
+              if (rem.lastSlotKey === slotKey || rem.lastDismissedSlot === slotKey) {
+                // Already triggered or dismissed for this exact slot (restart duplicate guard)
                 const recEpoch = computeNextRunEpochMs(rem, dueEpoch + 1000, { allowCurrentMinute: false });
-                return {
+                workingList[i] = {
                   ...rem,
                   nextRunAt: recEpoch !== null ? new Date(recEpoch).toISOString() : null,
                   enabled: rem.type === 'ONE_TIME' ? false : (recEpoch !== null ? rem.enabled : false)
                 };
+                continue;
               }
 
-              const prevSnapshot = structuredClone(rem);
+              // Enforce bounded active device queue (max 8) before admitting persistent reminder
+              if (rem.persistentUntilTouch !== false) {
+                try {
+                  const capRes = enforceQueueCapacity(workingList, rem.id, rem.priority ?? 2);
+                  workingList = capRes.nextList;
+                  if (capRes.demotedReminder) {
+                    logger.warn('Demoted lower-priority QUEUED reminder to IDLE due to queue limit (8)', {
+                      deviceId,
+                      demotedReminderId: capRes.demotedReminder.id,
+                      incomingReminderId: rem.id
+                    });
+                  }
+                } catch (capErr) {
+                  if (capErr?.code === 'REMINDER_QUEUE_FULL') {
+                    logger.warn('Deferred due reminder; active device queue is full (max 8)', {
+                      deviceId,
+                      reminderId: rem.id,
+                      priority: rem.priority ?? 2
+                    });
+                    continue;
+                  }
+                  throw capErr;
+                }
+              }
+
+              const prevSnapshot = structuredClone(workingList[i]);
               const incremented = {
-                ...rem,
-                triggerCount: (rem.triggerCount || 0) + 1,
+                ...workingList[i],
+                triggerCount: (workingList[i].triggerCount || 0) + 1,
                 lastTriggeredAt: new Date(nowMs).toISOString(),
                 lastSlotKey: slotKey,
+                displayState: 'QUEUED',
+                displayedAt: null,
+                dismissedAt: null,
+                dismissSource: null,
+                snoozeUntil: null,
                 updatedAt: new Date(nowMs).toISOString()
               };
 
@@ -681,10 +931,11 @@ function createScheduleService({ storage, commandService, deviceService, config,
                 incremented.enabled = false;
               }
 
+              workingList[i] = incremented;
               fired.push({ prevSnapshot, reminder: incremented });
-              return incremented;
-            });
-            return { nextList, result: fired };
+            }
+
+            return { nextList: workingList, result: fired };
           });
 
           for (const { prevSnapshot, reminder: rem } of dueEntries) {
@@ -806,6 +1057,79 @@ function createScheduleService({ storage, commandService, deviceService, config,
     };
   }
 
+  async function getCompactOccasionReminders(deviceId, { maxItems = 4, activeReminderIds = [] } = {}) {
+    const tz = config.defaultTimezone || 'Asia/Kolkata';
+    const todayStr = getZonedParts(new Date(nowFn()), tz).dateStr;
+    const { calendarEvents = [], reminders = [] } = await storage.getSchedules(deviceId);
+    const activeSet = new Set(Array.isArray(activeReminderIds) ? activeReminderIds : []);
+    const remById = new Map(reminders.map((r) => [r.id, r]));
+
+    const OCCASION_TYPES = new Set(['BIRTHDAY', 'ANNIVERSARY', 'WEDDING', 'FESTIVAL', 'SPECIAL_OCCASION']);
+    const matching = [];
+
+    for (const ev of calendarEvents) {
+      if (!ev || ev.enabled === false || ev.reminderEnabled === false) continue;
+      if (!OCCASION_TYPES.has(ev.type) && ev.repeat !== 'YEARLY') continue;
+      if (!doesCalendarEventMatchDate(ev, todayStr)) continue;
+
+      if (ev.linkedReminderId) {
+        if (activeSet.has(ev.linkedReminderId)) continue;
+        const linked = remById.get(ev.linkedReminderId);
+        if (linked) {
+          if (linked.type !== 'ONE_TIME' && linked.enabled === false) continue;
+          if (linked.displayState === 'DISMISSED' && linked.lastDismissedSlot && linked.lastDismissedSlot.startsWith(todayStr)) {
+            continue;
+          }
+        }
+      }
+
+      matching.push(ev);
+    }
+
+    matching.sort((a, b) => {
+      const aBday = a.type === 'BIRTHDAY' ? 0 : 1;
+      const bBday = b.type === 'BIRTHDAY' ? 0 : 1;
+      if (aBday !== bBday) return aBday - bBday;
+      const tCmp = String(a.time || '09:00').localeCompare(String(b.time || '09:00'));
+      if (tCmp !== 0) return tCmp;
+      return String(a.id || '').localeCompare(String(b.id || ''));
+    });
+
+    const capped = matching.slice(0, Math.max(1, Math.min(8, maxItems)));
+    return capped.map((ev) => {
+      const isBday = ev.type === 'BIRTHDAY';
+      const detailCat = resolveReminderCategoryFromEvent({ type: ev.type, isAlarm: Boolean(ev.isAlarm) });
+      const anim = ev.animationPreset || resolveDefaultAnimationPreset({ category: detailCat, eventType: ev.type });
+      const title = isBday
+        ? 'Happy Birthday!'
+        : (String(ev.title || 'Special Day').trim().slice(0, 23) || 'Special Day');
+      let message;
+      if (isBday) {
+        const who = String(ev.personName || '').trim();
+        message = who
+          ? `Today is ${who}'s birthday!`
+          : (String(ev.title || 'Happy Birthday!').trim());
+      } else {
+        const who = String(ev.personName || '').trim();
+        const base = String(ev.title || 'Special Day').trim();
+        message = who ? `${base} (${who})` : base;
+      }
+
+      return {
+        id: String(ev.id).slice(0, 47),
+        category: isBday ? 'BIRTHDAY' : 'OCCASION',
+        eventType: ev.type,
+        anim,
+        time: ev.time || null,
+        title,
+        message: message.slice(0, 127),
+        priority: isBday ? 3 : 2,
+        slot: todayStr,
+        persistent: true
+      };
+    });
+  }
+
   return {
     listEvents,
     createEvent,
@@ -818,7 +1142,8 @@ function createScheduleService({ storage, commandService, deviceService, config,
     runSchedulerTick,
     startScheduler,
     stopScheduler,
-    getScheduleSnapshot
+    getScheduleSnapshot,
+    getCompactOccasionReminders
   };
 }
 

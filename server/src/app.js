@@ -8,6 +8,10 @@ const { SupabaseStorageService } = require('./services/supabaseStorageService');
 const { createDeviceService } = require('./services/deviceService');
 const { createCommandService } = require('./services/commandService');
 const { createScheduleService } = require('./services/scheduleService');
+const { createReminderQueueService } = require('./services/reminderQueueService');
+const { createHydrationService } = require('./services/hydrationService');
+const { createPendingReminderStore } = require('./services/pendingReminderStore');
+const { createAiReminderHandler } = require('./services/aiReminderHandler');
 const { createGeminiService } = require('./services/geminiService');
 const { createEmotionEngine } = require('./services/emotionEngine');
 const { createActionPlanner } = require('./services/actionPlanner');
@@ -17,6 +21,8 @@ const { createCommandController } = require('./controllers/commandController');
 const { createAuthController } = require('./controllers/authController');
 const { createDashboardController } = require('./controllers/dashboardController');
 const { createCalendarController } = require('./controllers/calendarController');
+const { createReminderController } = require('./controllers/reminderController');
+const { createHydrationController } = require('./controllers/hydrationController');
 const { createAiController } = require('./controllers/aiController');
 const { createDeviceAuthMiddleware } = require('./middleware/authMiddleware');
 const { createDashboardAuthMiddleware } = require('./middleware/dashboardAuthMiddleware');
@@ -26,6 +32,8 @@ const { createCommandRouter } = require('./routes/commandRoutes');
 const { createAuthRouter } = require('./routes/authRoutes');
 const { createDashboardRouter } = require('./routes/dashboardRoutes');
 const { createCalendarRouter } = require('./routes/calendarRoutes');
+const { createReminderRouter } = require('./routes/reminderRoutes');
+const { createHydrationRouter } = require('./routes/hydrationRoutes');
 const { createAiRouter } = require('./routes/aiRoutes');
 
 function createApp(configOverrides = {}) {
@@ -47,12 +55,41 @@ function createApp(configOverrides = {}) {
 
   const deviceService = createDeviceService({ storage, config, logger });
   const commandService = createCommandService({ storage, config, logger });
+  const reminderQueueService = createReminderQueueService({
+    storage,
+    commandService,
+    config,
+    logger,
+    nowFn: configOverrides.reminderNowFn || (() => Date.now())
+  });
   const scheduleService = createScheduleService({
     storage,
     commandService,
     deviceService,
+    reminderQueueService,
     config,
-    logger
+    logger,
+    nowFn: configOverrides.reminderNowFn || (() => Date.now())
+  });
+  const hydrationService = createHydrationService({
+    storage,
+    config,
+    logger,
+    nowFn: configOverrides.hydrationNowFn || (() => Date.now())
+  });
+  const aiNowFn = configOverrides.aiNowFn || configOverrides.reminderNowFn || (() => Date.now());
+  const pendingReminderStore = createPendingReminderStore({
+    ttlMs: configOverrides.pendingIntentTtlMs,
+    nowFn: aiNowFn
+  });
+  const aiReminderHandler = createAiReminderHandler({
+    scheduleService,
+    reminderQueueService,
+    hydrationService,
+    pendingStore: pendingReminderStore,
+    config,
+    logger,
+    nowFn: aiNowFn
   });
   const geminiService = createGeminiService({
     config,
@@ -73,6 +110,8 @@ function createApp(configOverrides = {}) {
     deviceService,
     commandService,
     scheduleService,
+    reminderQueueService,
+    hydrationService,
     config
   });
   const commandController = createCommandController({
@@ -84,11 +123,22 @@ function createApp(configOverrides = {}) {
     deviceService,
     commandService,
     scheduleService,
+    hydrationService,
+    reminderQueueService,
+    storage,
     config
   });
   const calendarController = createCalendarController({
     scheduleService,
     deviceService,
+    config
+  });
+  const reminderController = createReminderController({
+    reminderQueueService,
+    config
+  });
+  const hydrationController = createHydrationController({
+    hydrationService,
     config
   });
   const aiController = createAiController({
@@ -99,6 +149,7 @@ function createApp(configOverrides = {}) {
     commandService,
     deviceService,
     scheduleService,
+    aiReminderHandler,
     config
   });
 
@@ -112,8 +163,8 @@ function createApp(configOverrides = {}) {
   app.use(cors({
     origin: config.corsOrigin === '*' ? true : config.corsOrigin,
     credentials: true,
-    methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization', 'x-device-token']
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'x-device-token', 'Idempotency-Key']
   }));
 
   const defaultJsonParser = express.json({ limit: '64kb' });
@@ -152,6 +203,9 @@ function createApp(configOverrides = {}) {
   });
 
   app.get('/api/health', (_req, res) => {
+    const schemaWarnings = typeof storage.getSchemaWarnings === 'function'
+      ? storage.getSchemaWarnings()
+      : [];
     res.json({
       ok: true,
       status: 'healthy',
@@ -161,6 +215,7 @@ function createApp(configOverrides = {}) {
       pollingIntervalMs: config.pollingIntervalMs,
       offlineThresholdMs: config.deviceOfflineThresholdMs,
       storageType: storage.getType(),
+      ...(schemaWarnings.length > 0 ? { schemaWarnings } : {}),
       timestamp: new Date().toISOString()
     });
   });
@@ -168,6 +223,8 @@ function createApp(configOverrides = {}) {
   app.use('/api/auth', createAuthRouter({ authController }));
   app.use('/api/dashboard', createDashboardRouter({ dashboardController, requireDashboardAuth }));
   app.use('/api/calendar', createCalendarRouter({ calendarController, requireDashboardAuth }));
+  app.use('/api/reminders', createReminderRouter({ reminderController, requireDashboardAuth }));
+  app.use('/api/hydration', createHydrationRouter({ hydrationController, requireDashboardAuth }));
   app.use('/api/device', createDeviceRouter({ deviceController, requireDeviceAuth }));
   app.use('/api/commands', createCommandRouter({ commandController, requireDashboardAuth }));
   app.use('/api/ai', createAiRouter({ aiController, requireDashboardAuth, config }));
@@ -183,6 +240,8 @@ function createApp(configOverrides = {}) {
     deviceService,
     commandService,
     scheduleService,
+    reminderQueueService,
+    hydrationService,
     geminiService,
     proactiveService
   };

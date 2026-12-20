@@ -66,6 +66,8 @@ export default function Settings() {
     setSoundEnabled,
     autoPollEnabled,
     setAutoPollEnabled,
+    moodSyncEnabled,
+    setMoodSyncEnabled,
     replayIntro
   } = useChitti();
 
@@ -147,6 +149,13 @@ export default function Settings() {
           onToggle={() => setSoundEnabled(!soundEnabled)}
         />
         <ToggleRow
+          title="Mood Sync (AI Chat → ESP32 OLED)"
+          description="Automatically mirror conversational emotions from AI Chat onto CHITTI's OLED eyes when awake"
+          badge="AI Companion"
+          state={moodSyncEnabled ? 'ON' : 'OFF'}
+          onToggle={() => setMoodSyncEnabled(!moodSyncEnabled)}
+        />
+        <ToggleRow
           title="Auto-Poll Backend Telemetry (2s)"
           description="Continuously synchronize device status and command acknowledgements"
           badge="Sync"
@@ -160,9 +169,9 @@ export default function Settings() {
         <div className="flex items-center gap-2">
           <Lock className="h-4 w-4 text-amber-300" />
           <div>
-            <h3 className="text-sm font-semibold text-white">ESP32 Firmware Behavior Toggles</h3>
+            <h3 className="text-sm font-semibold text-white">Hardware Compile-Time Toggles</h3>
             <p className="text-xs text-slate-400">
-              Marked UNAVAILABLE because frozen Stage 1 firmware does not yet support remote config mutation
+              Controlled directly inside ESP32-S3 firmware and reported here for transparency
             </p>
           </div>
         </div>

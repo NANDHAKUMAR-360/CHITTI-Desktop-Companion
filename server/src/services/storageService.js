@@ -1,5 +1,17 @@
 const fs = require('fs/promises');
 const path = require('path');
+const {
+  applyCreatePersistentReminder,
+  applyDailyWaterIntakeUpdate,
+  applyExpireReminder,
+  applyHydrationConfigUpdate,
+  applyRecordReminderDismissal,
+  applySnoozeReminder,
+  applyUpdateReminderDisplayState,
+  buildActiveReminderSummary,
+  normalizeReminderPersistenceFields,
+  sortQueuedReminders
+} = require('./reminderStorageHelpers');
 
 const RETRYABLE_FS_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
 
@@ -35,7 +47,8 @@ class JsonStorageService {
       calendarEvents: {},
       reminders: {},
       reminderLogs: {},
-      settings: {}
+      settings: {},
+      hydration: {}
     };
   }
 
@@ -192,7 +205,7 @@ class JsonStorageService {
   async getReminders(deviceId) {
     const state = await this.#readState();
     return Array.isArray(state.reminders[deviceId])
-      ? structuredClone(state.reminders[deviceId])
+      ? structuredClone(state.reminders[deviceId]).map(normalizeReminderPersistenceFields)
       : [];
   }
 
@@ -203,6 +216,68 @@ class JsonStorageService {
       state.reminders[deviceId] = nextList;
       return structuredClone(result);
     });
+  }
+
+  async createPersistentReminder(deviceId, reminder, options = {}) {
+    return this.mutateReminders(deviceId, (list) =>
+      applyCreatePersistentReminder(list, deviceId, reminder, options)
+    );
+  }
+
+  async updateReminderDisplayState(deviceId, reminderId, patch) {
+    return this.mutateReminders(deviceId, (list) =>
+      applyUpdateReminderDisplayState(list, reminderId, patch)
+    );
+  }
+
+  async recordReminderDismissal(deviceId, reminderId, dismissal = {}) {
+    const { returnMeta = false, ...dismissOpts } = dismissal || {};
+    return this.#withTransaction((state) => {
+      const list = Array.isArray(state.reminders[deviceId]) ? [...state.reminders[deviceId]] : [];
+      const { nextList, result, deduplicated, stale } = applyRecordReminderDismissal(list, reminderId, dismissOpts);
+      state.reminders[deviceId] = nextList;
+
+      if (!stale) {
+        const logs = Array.isArray(state.reminderLogs[deviceId]) ? [...state.reminderLogs[deviceId]] : [];
+        const effectiveSlot = result.lastDismissedSlot || result.lastSlotKey || null;
+        state.reminderLogs[deviceId] = logs.map((entry) => {
+          if (entry.reminderId !== reminderId) return entry;
+          if (effectiveSlot && entry.slotKey && entry.slotKey !== effectiveSlot) return entry;
+          return {
+            ...entry,
+            dismissedAt: result.dismissedAt,
+            dismissSource: result.dismissSource
+          };
+        });
+      }
+      if (returnMeta) {
+        return structuredClone({ reminder: result, deduplicated: Boolean(deduplicated), stale: Boolean(stale) });
+      }
+      return structuredClone(result);
+    });
+  }
+
+  async getActiveReminderState(deviceId) {
+    const reminders = await this.getReminders(deviceId);
+    return buildActiveReminderSummary(reminders);
+  }
+
+  async getQueuedReminders(deviceId, { includeDisplayed = false } = {}) {
+    const reminders = await this.getReminders(deviceId);
+    const states = includeDisplayed ? new Set(['DISPLAYED', 'QUEUED']) : new Set(['QUEUED']);
+    return sortQueuedReminders(reminders.filter((r) => states.has(r.displayState)));
+  }
+
+  async snoozeReminder(deviceId, reminderId, snoozeOptions) {
+    return this.mutateReminders(deviceId, (list) =>
+      applySnoozeReminder(list, reminderId, snoozeOptions)
+    );
+  }
+
+  async expireReminder(deviceId, reminderId, expireOptions = {}) {
+    return this.mutateReminders(deviceId, (list) =>
+      applyExpireReminder(list, reminderId, expireOptions)
+    );
   }
 
   async listReminderDeviceIds() {
@@ -231,6 +306,36 @@ class JsonStorageService {
       const updated = updater(current);
       state.settings[deviceId] = updated;
       return structuredClone(updated);
+    });
+  }
+
+  async getHydrationState(deviceId) {
+    const state = await this.#readState();
+    return state.hydration?.[deviceId] ? structuredClone(state.hydration[deviceId]) : null;
+  }
+
+  async saveHydrationConfig(deviceId, configPatch) {
+    return this.#withTransaction((state) => {
+      if (!state.hydration) state.hydration = {};
+      const current = state.hydration[deviceId] || null;
+      const updated = applyHydrationConfigUpdate(current, deviceId, configPatch);
+      state.hydration[deviceId] = updated;
+      return structuredClone(updated);
+    });
+  }
+
+  async updateDailyWaterIntake(deviceId, intakePatch) {
+    return this.#withTransaction((state) => {
+      if (!state.hydration) state.hydration = {};
+      const current = state.hydration[deviceId] || null;
+      const { _deduplicatedOp, ...cleanUpdated } = applyDailyWaterIntakeUpdate(current, deviceId, intakePatch);
+      if (!_deduplicatedOp) {
+        state.hydration[deviceId] = cleanUpdated;
+      }
+      return {
+        ...structuredClone(cleanUpdated),
+        deduplicatedOp: Boolean(_deduplicatedOp)
+      };
     });
   }
 }

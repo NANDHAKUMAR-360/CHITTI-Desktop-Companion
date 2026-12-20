@@ -18,7 +18,7 @@ async function startProtocolServer(overrides = {}) {
     logLevel: 'error',
     deviceToken: TEST_DEVICE_TOKEN,
     dashboardPasscode: TEST_PASSCODE,
-    deviceOfflineThresholdMs: overrides.deviceOfflineThresholdMs || 120,
+    deviceOfflineThresholdMs: overrides.deviceOfflineThresholdMs || 400,
     pollingIntervalMs: 1500,
     storageFile,
     ...overrides

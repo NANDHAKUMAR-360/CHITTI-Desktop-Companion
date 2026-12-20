@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import { Radio, Sparkles, WifiOff, CheckCircle2, Clock, AlertTriangle } from 'lucide-react';
+import { Radio, Sparkles, WifiOff, CheckCircle2, Clock, AlertTriangle, Moon } from 'lucide-react';
 import { useChitti } from '../../context/ChittiContext';
 import { EMOTIONS, FIRMWARE_PAGES } from '../../utils/constants';
 import {
@@ -20,7 +20,10 @@ import {
 const FG_COLOR = '#e2e9ff';
 const BG_COLOR = '#02040a';
 
-function SyncBadge({ deviceOnline, syncTracker }) {
+function SyncBadge({ connectivityState, oledState, lastKnownOledState, freshnessState, syncTracker }) {
+  const isOnline = connectivityState === 'ONLINE';
+  const isSleeping = oledState === 'SLEEPING';
+
   if (syncTracker.phase === 'pending' || syncTracker.phase === 'sending' || syncTracker.phase === 'delivered') {
     return (
       <span className="inline-flex items-center gap-1.5 rounded-full border border-[#8b9dff]/40 bg-[#8b9dff]/15 px-2.5 py-0.5 text-[11px] font-medium text-[#b8c4ff]">
@@ -30,13 +33,23 @@ function SyncBadge({ deviceOnline, syncTracker }) {
     );
   }
 
-  if (syncTracker.phase === 'acknowledged' && deviceOnline) {
-    return (
-      <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/50 bg-emerald-500/20 px-2.5 py-0.5 text-[11px] font-medium text-emerald-200">
-        <CheckCircle2 className="h-3 w-3 text-emerald-300" />
-        ACKNOWLEDGED • LIVE
-      </span>
-    );
+  if (syncTracker.phase === 'acknowledged' && isOnline) {
+    if (isSleeping) {
+      return (
+        <span className="inline-flex items-center gap-1.5 rounded-full border border-indigo-400/45 bg-indigo-500/15 px-2.5 py-0.5 text-[11px] font-medium text-indigo-200">
+          <Moon className="h-3 w-3 text-indigo-300" />
+          ACKNOWLEDGED • OLED SLEEPING
+        </span>
+      );
+    }
+    if (oledState === 'AWAKE') {
+      return (
+        <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/50 bg-emerald-500/20 px-2.5 py-0.5 text-[11px] font-medium text-emerald-200">
+          <CheckCircle2 className="h-3 w-3 text-emerald-300" />
+          ACKNOWLEDGED • OLED AWAKE
+        </span>
+      );
+    }
   }
 
   if (syncTracker.phase === 'offline_queued') {
@@ -57,11 +70,27 @@ function SyncBadge({ deviceOnline, syncTracker }) {
     );
   }
 
-  if (deviceOnline) {
+  if (isOnline) {
+    if (isSleeping) {
+      return (
+        <span className="inline-flex items-center gap-1.5 rounded-full border border-indigo-400/45 bg-indigo-500/15 px-2.5 py-0.5 text-[11px] font-medium text-indigo-200">
+          <Moon className="h-3 w-3 text-indigo-300" />
+          ONLINE • OLED SLEEPING
+        </span>
+      );
+    }
+    if (oledState === 'AWAKE') {
+      return (
+        <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/40 bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-medium text-emerald-300">
+          <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
+          ONLINE • OLED AWAKE
+        </span>
+      );
+    }
     return (
-      <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/40 bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-medium text-emerald-300">
-        <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
-        LIVE OLED
+      <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-600 bg-slate-800/70 px-2.5 py-0.5 text-[11px] font-medium text-slate-300">
+        <Clock className="h-3 w-3" />
+        ONLINE • OLED UNKNOWN
       </span>
     );
   }
@@ -69,7 +98,9 @@ function SyncBadge({ deviceOnline, syncTracker }) {
   return (
     <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-400/35 bg-amber-500/12 px-2.5 py-0.5 text-[11px] font-medium text-amber-300">
       <Sparkles className="h-3 w-3" />
-      SIMULATION (ESP32 OFFLINE)
+      {freshnessState === 'STALE' && lastKnownOledState !== 'UNKNOWN'
+        ? `SIMULATION • LAST ${lastKnownOledState} (STALE)`
+        : 'SIMULATION (OLED UNKNOWN)'}
     </span>
   );
 }
@@ -78,6 +109,10 @@ export default function OLEDPreview({ compact = false }) {
   const {
     device,
     deviceOnline,
+    connectivityState,
+    oledState,
+    lastKnownOledState,
+    freshnessState,
     confirmedStatus,
     previewState,
     syncTracker,
@@ -152,7 +187,10 @@ export default function OLEDPreview({ compact = false }) {
       if (curPreview.sleeping && page === 'FACE') {
         drawSleepFrame(ctx, now, particles, FG_COLOR, BG_COLOR);
       } else if (page === 'CUSTOM_TEXT') {
-        drawCustomTextFrame(ctx, curPreview.customTitle, curPreview.customText, FG_COLOR, BG_COLOR);
+        drawCustomTextFrame(ctx, curPreview.customTitle, curPreview.customText, FG_COLOR, BG_COLOR, {
+          align: curPreview.customAlign,
+          textSize: curPreview.customSize
+        });
       } else if (page !== 'FACE') {
         drawInfoPageFrame(ctx, page, onlineRef.current ? confirmedRef.current : null, FG_COLOR, BG_COLOR, now);
       } else {
@@ -229,7 +267,11 @@ export default function OLEDPreview({ compact = false }) {
         <div className="min-w-0">
           <div className="flex items-center gap-2">
             <Radio
-              className={`h-4 w-4 shrink-0 ${deviceOnline ? 'text-emerald-400' : 'text-[#8b9dff]'}`}
+              className={`h-4 w-4 shrink-0 ${
+                connectivityState === 'ONLINE'
+                  ? (oledState === 'SLEEPING' ? 'text-indigo-400' : 'text-emerald-400')
+                  : 'text-[#8b9dff]'
+              }`}
               aria-hidden="true"
             />
             <h2 className="truncate text-sm font-semibold tracking-wide text-white sm:text-base">
@@ -237,18 +279,26 @@ export default function OLEDPreview({ compact = false }) {
             </h2>
           </div>
           <p className="mt-0.5 text-xs text-slate-400">
-            {deviceOnline
-              ? `Synchronized with ${device.deviceId}`
-              : 'ESP32-S3 disconnected — local OLED simulation active'}
+            {connectivityState === 'ONLINE'
+              ? `${device.deviceId} Online • Physical OLED: ${oledState === 'SLEEPING' ? 'Sleeping' : (oledState === 'AWAKE' ? 'Awake' : 'Unknown')}`
+              : (freshnessState === 'STALE'
+                  ? `${device.deviceId} ${connectivityState === 'UNKNOWN' ? 'Status Unknown' : 'Offline'} — Stale telemetry (Simulation preview)`
+                  : 'ESP32-S3 disconnected — Local OLED simulation active')}
           </p>
         </div>
-        <SyncBadge deviceOnline={deviceOnline} syncTracker={syncTracker} />
+        <SyncBadge
+          connectivityState={connectivityState}
+          oledState={oledState}
+          lastKnownOledState={lastKnownOledState}
+          freshnessState={freshnessState}
+          syncTracker={syncTracker}
+        />
       </div>
 
       {/* Physical OLED Bezel */}
       <div
         className={`mx-auto max-w-2xl rounded-2xl border bg-gradient-to-b from-[#10182d] to-[#060a14] p-2.5 transition-shadow duration-300 sm:p-4 ${
-          deviceOnline && !previewState.sleeping
+          connectivityState === 'ONLINE' && oledState === 'AWAKE'
             ? 'border-[#8b9dff]/35 shadow-[0_24px_60px_rgba(0,0,0,0.75),0_0_40px_rgba(94,114,235,0.14)]'
             : 'border-slate-700/70 shadow-[0_24px_60px_rgba(0,0,0,0.75)]'
         }`}
@@ -258,7 +308,9 @@ export default function OLEDPreview({ compact = false }) {
           <span className="flex items-center gap-1.5">
             <span
               className={`h-1.5 w-1.5 rounded-full ${
-                deviceOnline ? 'bg-emerald-400' : 'bg-slate-600'
+                connectivityState === 'ONLINE'
+                  ? (oledState === 'SLEEPING' ? 'bg-indigo-400' : (oledState === 'AWAKE' ? 'bg-emerald-400' : 'bg-amber-400'))
+                  : 'bg-slate-600'
               }`}
               aria-hidden="true"
             />
@@ -310,28 +362,44 @@ export default function OLEDPreview({ compact = false }) {
 
             <div className="rounded-2xl border border-slate-800/90 bg-[#070c1a]/90 px-3.5 py-2.5 transition hover:border-[#8b9dff]/25">
               <div className="flex items-center justify-between text-[10px] font-medium uppercase tracking-wider text-slate-400">
-                <span>Confirmed Device State</span>
-                {deviceOnline && confirmedStatus?.nightNow && (
-                  <span className="rounded bg-indigo-500/15 px-1.5 py-0.5 text-[9px] font-semibold text-indigo-300">
-                    NIGHT
-                  </span>
-                )}
+                <span>Confirmed OLED State</span>
+                <span
+                  className={`rounded px-1.5 py-0.5 text-[9px] font-semibold ${
+                    freshnessState === 'CURRENT'
+                      ? 'bg-emerald-500/15 text-emerald-300'
+                      : freshnessState === 'STALE'
+                        ? 'bg-amber-500/15 text-amber-300'
+                        : 'bg-slate-800 text-slate-400'
+                  }`}
+                >
+                  {freshnessState}
+                </span>
               </div>
               <div className="mt-1 flex flex-wrap items-center gap-2 text-sm font-medium text-white">
-                {deviceOnline && confirmedStatus ? (
+                {connectivityState === 'ONLINE' && confirmedStatus ? (
                   <>
-                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" aria-hidden="true" />
+                    {oledState === 'SLEEPING' ? (
+                      <Moon className="h-3.5 w-3.5 shrink-0 text-indigo-300" aria-hidden="true" />
+                    ) : oledState === 'AWAKE' ? (
+                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" aria-hidden="true" />
+                    ) : (
+                      <Clock className="h-3.5 w-3.5 shrink-0 text-slate-400" aria-hidden="true" />
+                    )}
                     <span
                       className="h-2 w-2 shrink-0 rounded-full"
                       style={{ backgroundColor: confirmedEmoMeta?.accent || '#8b9dff' }}
                     />
-                    <span>{confirmedStatus.sleeping ? 'Sleeping' : (confirmedEmoMeta?.label || confirmedEmotionId)}</span>
+                    <span>{oledState === 'SLEEPING' ? 'Sleeping' : (oledState === 'AWAKE' ? (confirmedEmoMeta?.label || 'Awake') : 'Unknown')}</span>
                     <span className="text-xs text-slate-400">({confirmedPageMeta?.label || confirmedStatus.page || 'Robot Face'})</span>
                   </>
                 ) : (
                   <>
                     <WifiOff className="h-3.5 w-3.5 shrink-0 text-slate-500" aria-hidden="true" />
-                    <span className="text-slate-400">Offline (Unconfirmed)</span>
+                    <span className="text-slate-400">
+                      {lastKnownOledState !== 'UNKNOWN' && freshnessState === 'STALE'
+                        ? `Last: ${lastKnownOledState === 'SLEEPING' ? 'Sleeping' : 'Awake'} (Stale)`
+                        : 'Unknown (Disconnected)'}
+                    </span>
                   </>
                 )}
               </div>
