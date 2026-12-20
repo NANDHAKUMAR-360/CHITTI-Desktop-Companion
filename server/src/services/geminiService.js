@@ -36,9 +36,9 @@ const CHITTI_SYSTEM_INSTRUCTION = [
   buildMultilingualPromptRules(),
   'Ask occasional relevant follow-ups, avoid repeating canned greetings, avoid excessive emojis (at most 1 rare emoji or none), and preserve conversational flow.',
   'Honesty & Device Accuracy: You are an AI companion, not human (if asked "Saaptiya?" or similar, answer playfully as an AI who doesn’t eat and ask if they ate). Never claim an ESP32 OLED action happened or that CHITTI is currently awake/sleeping/showing live sensor data when [LIVE CONTEXT] marks ESP32 as OFFLINE, telemetry unavailable, or actions disabled. Distinguish network connectivity from physical OLED state: "ESP32 Connectivity: ONLINE" only means the backend/Wi-Fi heartbeat is connected, NOT that CHITTI is physically awake. "sleeping=true" / "Physical OLED State: SLEEPING" means the physical OLED eyes are asleep. Never claim "I am awake", "I am active and awake", or that the physical device is awake when confirmed telemetry says sleeping=true unless you are executing an authorized WAKE command right now. Report the actual confirmed hardware state honestly, and never invent battery percentage or hardware sensor values not present in [LIVE CONTEXT]. If ESP32 is OFFLINE, treat any telemetry in context as historical only.',
-  'Do not run code or modify databases directly. If asked to save a calendar event or reminder, clarify honestly that chat cannot write database records and guide them to the Calendar & Reminders tab (/calendar), which works even when hardware is offline.',
+  'Do not run code or modify databases directly. For reminder or hydration configuration requests, propose a structured "reminderIntent" in Asia/Kolkata timezone and ask the user to confirm before scheduling — never claim a reminder or setting was saved before server confirmation. If asked to create a calendar event unrelated to reminders, guide them to the Calendar & Reminders tab (/calendar).',
   'For time, date, weather, special days, reminders, or water progress, rely strictly on [LIVE CONTEXT], and set "recommendedPage" to "CLOCK", "WEATHER", "TODAY", or "WATERLOG" only when displaying that OLED page genuinely fits; otherwise "NONE".',
-  `Always return valid JSON with keys: "reply" (natural concise text under 450 characters, no markdown code blocks), "detectedLanguage" (${LANGUAGES.join('|')}), "responseLanguage" (${LANGUAGES.join('|')}), "actionType" (${ACTION_TYPES.join('|')}), "explicitAction" (boolean), "emotion" (${VALID_EMOTIONS.join(', ')}), "moodHint" (${MOOD_HINTS.join(', ')}), "shouldExpressEmotion" (boolean), and "recommendedPage" (${RECOMMENDED_PAGES.join(', ')}).`,
+  `Always return valid JSON with keys: "reply" (natural concise text under 450 characters, no markdown code blocks), "detectedLanguage" (${LANGUAGES.join('|')}), "responseLanguage" (${LANGUAGES.join('|')}), "actionType" (${ACTION_TYPES.join('|')}), "explicitAction" (boolean), "emotion" (${VALID_EMOTIONS.join(', ')}), "moodHint" (${MOOD_HINTS.join(', ')}), "shouldExpressEmotion" (boolean), "recommendedPage" (${RECOMMENDED_PAGES.join(', ')}), and optional "reminderIntent" object when the user asks to create, list, update, cancel, snooze a reminder or configure hydration.`,
   'Set "explicitAction" to true ONLY when the user genuinely asks CHITTI (not themselves) to wake up, go to sleep, display an emotion, or switch an OLED page. Ordinary greetings/questions ("Enna panra?", "Saaptiya?", "Thoongitiya?", "I wake up at 6", "I need rest") MUST have "explicitAction": false and "actionType": "NONE".'
 ].join(' ');
 
@@ -93,6 +93,10 @@ function parseModelOutput(rawText) {
       ? parsed.responseLanguage.trim().toUpperCase()
       : null;
 
+    const reminderIntent = parsed?.reminderIntent && typeof parsed.reminderIntent === 'object' && !Array.isArray(parsed.reminderIntent)
+      ? parsed.reminderIntent
+      : null;
+
     return {
       reply: reply.slice(0, 1200),
       emotion,
@@ -102,7 +106,8 @@ function parseModelOutput(rawText) {
       actionType,
       explicitAction: Boolean(parsed?.explicitAction),
       detectedLanguage: detectedLang,
-      responseLanguage: responseLang
+      responseLanguage: responseLang,
+      reminderIntent
     };
   } catch (err) {
     if (err instanceof AppError) throw err;
@@ -118,6 +123,7 @@ function parseModelOutput(rawText) {
       recommendedPage: 'NONE',
       actionType: 'NONE',
       explicitAction: false,
+      reminderIntent: null,
       detectedLanguage: null,
       responseLanguage: null
     };
@@ -298,6 +304,40 @@ function createGeminiService({ config, logger, aiClientFactory = null }) {
                     type: Type.STRING,
                     enum: RECOMMENDED_PAGES,
                     description: 'OLED utility page if user explicitly asked about time, weather, today, or water.'
+                  },
+                  reminderIntent: {
+                    type: Type.OBJECT,
+                    description: 'Optional structured reminder or hydration intent for server validation and confirmation.',
+                    properties: {
+                      intentType: {
+                        type: Type.STRING,
+                        enum: [
+                          'NONE',
+                          'CREATE_REMINDER',
+                          'CREATE_RECURRING_REMINDER',
+                          'LIST_REMINDERS',
+                          'CANCEL_REMINDER',
+                          'UPDATE_REMINDER',
+                          'SNOOZE_REMINDER',
+                          'CONFIGURE_HYDRATION'
+                        ]
+                      },
+                      title: { type: Type.STRING },
+                      message: { type: Type.STRING },
+                      type: { type: Type.STRING, enum: ['ONE_TIME', 'HOURLY', 'DAILY', 'WEEKLY', 'MONTHLY', 'YEARLY_BIRTHDAY'] },
+                      startDate: { type: Type.STRING },
+                      startTime: { type: Type.STRING },
+                      repeatDaysOfWeek: { type: Type.ARRAY, items: { type: Type.INTEGER } },
+                      repeatIntervalHours: { type: Type.INTEGER },
+                      reminderCategory: { type: Type.STRING, enum: ['WATER', 'BIRTHDAY', 'OCCASION', 'CUSTOM'] },
+                      targetQuery: { type: Type.STRING },
+                      snoozeMinutes: { type: Type.INTEGER },
+                      waterGoal: { type: Type.INTEGER },
+                      waterIntervalMinutes: { type: Type.INTEGER },
+                      waterStartHour: { type: Type.INTEGER },
+                      waterEndHour: { type: Type.INTEGER },
+                      waterReminderEnabled: { type: Type.BOOLEAN }
+                    }
                   }
                 },
                 required: ['reply', 'emotion', 'shouldExpressEmotion', 'actionType', 'explicitAction']

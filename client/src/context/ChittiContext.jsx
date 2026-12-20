@@ -1,13 +1,23 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { DEFAULT_DEVICE_ID, STORAGE_KEYS } from '../utils/constants';
+import {
+  markPrefDirty,
+  markPrefsSynced,
+  normalizeTextAlign,
+  normalizeTextSize,
+  readDashboardPrefsState,
+  reconcileRemoteSettings
+} from '../utils/preferencesSync';
 import { playUiTone } from '../utils/sound';
 import { setStoredSessionToken } from '../services/api';
 import {
   fetchAuthSession,
+  fetchDashboardSettings,
   fetchDashboardStatus,
   fetchHealth,
   loginDashboard,
-  logoutDashboard
+  logoutDashboard,
+  updateDashboardSettings
 } from '../services/deviceService';
 import {
   fetchCommandById,
@@ -22,6 +32,13 @@ import {
   fetchProactiveState,
   updateProactiveSettings
 } from '../services/aiService';
+import {
+  dismissReminderById,
+  fetchHydration,
+  logHydrationIntake,
+  snoozeReminderById,
+  updateHydrationConfig
+} from '../services/hydrationService';
 
 const ChittiContext = createContext(null);
 
@@ -45,11 +62,25 @@ function readJsonPref(key, fallback) {
 }
 
 export function ChittiProvider({ children }) {
+  const initialPrefs = useMemo(() => {
+    const store = typeof localStorage !== 'undefined' ? localStorage : null;
+    return readDashboardPrefsState(store, STORAGE_KEYS);
+  }, []);
+
   const [introEnabled, setIntroEnabledState] = useState(() => readBoolPref(STORAGE_KEYS.INTRO_ENABLED, true));
   const [autoPlayIntro, setAutoPlayIntroState] = useState(() => readBoolPref(STORAGE_KEYS.AUTO_PLAY_INTRO, true));
   const [soundEnabled, setSoundEnabledState] = useState(() => readBoolPref(STORAGE_KEYS.SOUND_ENABLED, true));
   const [autoPollEnabled, setAutoPollEnabledState] = useState(() => readBoolPref(STORAGE_KEYS.AUTO_POLL_ENABLED, true));
+  const [moodSyncEnabled, setMoodSyncEnabledState] = useState(initialPrefs.values.moodSyncEnabled);
+  const [displayTextAlign, setDisplayTextAlignState] = useState(initialPrefs.values.displayTextAlign);
+  const [displayTextSize, setDisplayTextSizeState] = useState(initialPrefs.values.displayTextSize);
   const [textHistory, setTextHistory] = useState(() => readJsonPref(STORAGE_KEYS.TEXT_HISTORY, []));
+
+  const prefsStateRef = useRef({
+    values: { ...initialPrefs.values },
+    hasExplicit: { ...initialPrefs.hasExplicit },
+    meta: { ...initialPrefs.meta }
+  });
 
   const [showIntro, setShowIntro] = useState(() => {
     const enabled = readBoolPref(STORAGE_KEYS.INTRO_ENABLED, true);
@@ -71,6 +102,10 @@ export function ChittiProvider({ children }) {
     deviceId: DEFAULT_DEVICE_ID,
     registered: false,
     online: false,
+    connectivity: 'UNKNOWN',
+    oledState: 'UNKNOWN',
+    lastReportedOledState: 'UNKNOWN',
+    freshness: 'UNKNOWN',
     lastSeenAt: null,
     statusAgeMs: null,
     offlineThresholdMs: 10000,
@@ -78,6 +113,8 @@ export function ChittiProvider({ children }) {
     heartbeatCount: 0,
     status: null
   });
+  const deviceStateRef = useRef(device);
+  deviceStateRef.current = device;
   const [pendingCount, setPendingCount] = useState(0);
   const [recentCommands, setRecentCommands] = useState([]);
   const [capabilities, setCapabilities] = useState({
@@ -93,14 +130,20 @@ export function ChittiProvider({ children }) {
   });
 
   // Intended / local simulation OLED preview state
-  const [previewState, setPreviewState] = useState({
+  const [previewState, setPreviewState] = useState(() => ({
     emotion: 'NEUTRAL',
     page: 'FACE',
     sleeping: false,
     caption: '',
     customTitle: 'CHITTI',
-    customText: ''
-  });
+    customText: '',
+    customAlign: (() => {
+      try { return localStorage.getItem(STORAGE_KEYS.DISPLAY_TEXT_ALIGN) || 'LEFT'; } catch { return 'LEFT'; }
+    })(),
+    customSize: (() => {
+      try { return localStorage.getItem(STORAGE_KEYS.DISPLAY_TEXT_SIZE) || 'MEDIUM'; } catch { return 'MEDIUM'; }
+    })()
+  }));
 
   // Two-way synchronization tracker
   const [syncTracker, setSyncTracker] = useState({
@@ -112,6 +155,8 @@ export function ChittiProvider({ children }) {
   });
 
   const [notifications, setNotifications] = useState([]);
+  const [hydration, setHydration] = useState(null);
+  const [activeReminderState, setActiveReminderState] = useState(null);
   const [proactivePrefs, setProactivePrefs] = useState(null);
   const [proactiveStatus, setProactiveStatus] = useState(null);
   const [proactiveMessages, setProactiveMessages] = useState([]);
@@ -178,16 +223,74 @@ export function ChittiProvider({ children }) {
     try { localStorage.setItem(STORAGE_KEYS.AUTO_POLL_ENABLED, String(val)); } catch {}
   }, []);
 
-  const pushTextHistory = useCallback((title, text) => {
+  const writePrefsMeta = useCallback((nextMeta) => {
+    prefsStateRef.current.meta = nextMeta;
+    try {
+      localStorage.setItem(STORAGE_KEYS.DASHBOARD_PREFS_META, JSON.stringify(nextMeta));
+    } catch {}
+  }, []);
+
+  const persistDashboardPrefs = useCallback((patch) => {
+    if (!backendOnlineRef.current) return;
+    if (authRef.current.authRequired && !authRef.current.authenticated) return;
+    updateDashboardSettings(patch, DEFAULT_DEVICE_ID)
+      .then((res) => {
+        if (!res?.ok) return;
+        const synced = markPrefsSynced(prefsStateRef.current.meta, patch, res.updatedAt);
+        writePrefsMeta(synced);
+      })
+      .catch(() => {});
+  }, [writePrefsMeta]);
+
+  const setMoodSyncEnabled = useCallback((val) => {
+    setMoodSyncEnabledState((prev) => {
+      const next = typeof val === 'function' ? Boolean(val(prev)) : Boolean(val);
+      prefsStateRef.current.values.moodSyncEnabled = next;
+      prefsStateRef.current.hasExplicit.moodSyncEnabled = true;
+      writePrefsMeta(markPrefDirty(prefsStateRef.current.meta, 'moodSyncEnabled'));
+      try { localStorage.setItem(STORAGE_KEYS.MOOD_SYNC_ENABLED, String(next)); } catch {}
+      persistDashboardPrefs({ moodSyncEnabled: next });
+      return next;
+    });
+  }, [persistDashboardPrefs, writePrefsMeta]);
+
+  const setDisplayTextAlign = useCallback((val) => {
+    const clean = normalizeTextAlign(val);
+    setDisplayTextAlignState(clean);
+    prefsStateRef.current.values.displayTextAlign = clean;
+    prefsStateRef.current.hasExplicit.displayTextAlign = true;
+    writePrefsMeta(markPrefDirty(prefsStateRef.current.meta, 'displayTextAlign'));
+    try { localStorage.setItem(STORAGE_KEYS.DISPLAY_TEXT_ALIGN, clean); } catch {}
+    persistDashboardPrefs({ displayTextAlign: clean });
+  }, [persistDashboardPrefs, writePrefsMeta]);
+
+  const setDisplayTextSize = useCallback((val) => {
+    const clean = normalizeTextSize(val);
+    setDisplayTextSizeState(clean);
+    prefsStateRef.current.values.displayTextSize = clean;
+    prefsStateRef.current.hasExplicit.displayTextSize = true;
+    writePrefsMeta(markPrefDirty(prefsStateRef.current.meta, 'displayTextSize'));
+    try { localStorage.setItem(STORAGE_KEYS.DISPLAY_TEXT_SIZE, clean); } catch {}
+    persistDashboardPrefs({ displayTextSize: clean });
+  }, [persistDashboardPrefs, writePrefsMeta]);
+
+  const pushTextHistory = useCallback((title, text, prefs = {}) => {
     setTextHistory((prev) => {
       const next = [
-        { id: Date.now(), title, text, savedAt: new Date().toISOString() },
+        {
+          id: Date.now(),
+          title,
+          text,
+          align: prefs.align || displayTextAlign,
+          textSize: prefs.textSize || displayTextSize,
+          savedAt: new Date().toISOString()
+        },
         ...prev.filter((item) => item.text !== text || item.title !== title)
       ].slice(0, 8);
       try { localStorage.setItem(STORAGE_KEYS.TEXT_HISTORY, JSON.stringify(next)); } catch {}
       return next;
     });
-  }, []);
+  }, [displayTextAlign, displayTextSize]);
 
   const runRefresh = useCallback(({ isFull = false, skipAuthCheck = false } = {}) => {
     const myToken = refreshTokenRef.current + 1;
@@ -231,7 +334,7 @@ export function ChittiProvider({ children }) {
           const dash = await fetchDashboardStatus(
             DEFAULT_DEVICE_ID,
             isFull || skipAuthCheck ? 15000 : 10000,
-            { light: true, refresh: isFull }
+            { light: true, refresh: isFull, includeHydration: true }
           );
           if (refreshTokenRef.current !== myToken) {
             return { superseded: true };
@@ -240,14 +343,35 @@ export function ChittiProvider({ children }) {
           setLastSyncError(null);
           setLastSyncAt(new Date().toISOString());
           setBackendOnline(true);
-          setDevice(dash.device);
+
+          // Prevent strictly stale/out-of-order cached device responses from overwriting newer live telemetry
+          const incomingDevice = dash.device || null;
+          const prevDevice = deviceStateRef.current;
+          const prevSeenMs = prevDevice?.lastSeenAt ? (Date.parse(prevDevice.lastSeenAt) || 0) : 0;
+          const nextSeenMs = incomingDevice?.lastSeenAt ? (Date.parse(incomingDevice.lastSeenAt) || 0) : 0;
+          const prevCount = prevDevice?.heartbeatCount || 0;
+          const nextCount = incomingDevice?.heartbeatCount || 0;
+          const incomingIsStaleSnapshot = Boolean(
+            prevDevice?.registered &&
+            incomingDevice?.registered &&
+            nextSeenMs > 0 &&
+            prevSeenMs > 0 &&
+            (nextSeenMs < prevSeenMs || (nextSeenMs === prevSeenMs && nextCount < prevCount))
+          );
+
+          const effectiveDevice = incomingIsStaleSnapshot ? prevDevice : (incomingDevice || prevDevice);
+          if (!incomingIsStaleSnapshot && incomingDevice) {
+            setDevice(incomingDevice);
+          }
           setPendingCount(dash.pendingCount);
           setRecentCommands(dash.recentCommands || []);
           if (dash.capabilities) setCapabilities(dash.capabilities);
+          if (dash.hydration) setHydration(dash.hydration);
+          if (dash.activeReminderState) setActiveReminderState(dash.activeReminderState);
 
           // Never overwrite optimistic UI while a user command is in flight or newer click arrived
-          if (dash.device?.online && dash.device?.status) {
-            const devStatus = dash.device.status;
+          if (!incomingIsStaleSnapshot && effectiveDevice?.online && effectiveDevice?.status) {
+            const devStatus = effectiveDevice.status;
             const customMsg = devStatus.page === 'CUSTOM_TEXT' ? (devStatus.activeMsg || '') : '';
             setPreviewState((prev) => {
               if (reqSeq !== actionSeqRef.current) return prev;
@@ -258,7 +382,7 @@ export function ChittiProvider({ children }) {
                 ...prev,
                 emotion: devStatus.emotion || prev.emotion,
                 page: devStatus.page || prev.page,
-                sleeping: Boolean(devStatus.sleeping),
+                sleeping: typeof devStatus.sleeping === 'boolean' ? devStatus.sleeping : prev.sleeping,
                 caption: devStatus.activeMsg || '',
                 ...(devStatus.page === 'CUSTOM_TEXT' && customMsg
                   ? { customText: customMsg }
@@ -290,7 +414,7 @@ export function ChittiProvider({ children }) {
                 ));
               }
             }
-          } else if (syncPhaseRef.current === 'acknowledged') {
+          } else if (syncPhaseRef.current === 'acknowledged' && !effectiveDevice?.online) {
             setSyncTracker((prev) => ({
               ...prev,
               phase: 'idle',
@@ -301,7 +425,7 @@ export function ChittiProvider({ children }) {
           return {
             ok: true,
             backendOnline: true,
-            deviceOnline: Boolean(dash.device?.online),
+            deviceOnline: Boolean(effectiveDevice?.online),
             session: { authenticated: isAuthed }
           };
         }
@@ -636,20 +760,28 @@ export function ChittiProvider({ children }) {
     });
   }, [dispatchCommand]);
 
-  const sendDisplayText = useCallback(({ title, text, durationMs = 6000 }) => {
-    pushTextHistory(title || 'CHITTI', text);
+  const sendDisplayText = useCallback(({
+    title,
+    text,
+    durationMs = 6000,
+    align = displayTextAlign,
+    textSize = displayTextSize
+  }) => {
+    pushTextHistory(title || 'CHITTI', text, { align, textSize });
     return dispatchCommand({
       label: 'Custom OLED Text',
-      dedupeKey: `CUSTOM_TEXT:${title || 'CHITTI'}:${text}`,
+      dedupeKey: `CUSTOM_TEXT:${title || 'CHITTI'}:${text}:${align}:${textSize}`,
       nextPreview: {
         page: 'CUSTOM_TEXT',
         sleeping: false,
         customTitle: title || '',
-        customText: text
+        customText: text,
+        customAlign: align,
+        customSize: textSize
       },
-      executor: () => sendDisplayTextCommand({ title, text, durationMs })
+      executor: () => sendDisplayTextCommand({ title, text, durationMs, align, textSize })
     });
-  }, [dispatchCommand, pushTextHistory]);
+  }, [dispatchCommand, displayTextAlign, displayTextSize, pushTextHistory]);
 
   const triggerWake = useCallback(() => {
     return dispatchCommand({
@@ -682,14 +814,51 @@ export function ChittiProvider({ children }) {
     });
   }, [dispatchCommand]);
 
-  const triggerWaterLog = useCallback(() => {
-    return dispatchCommand({
-      label: 'Log Water +1',
-      dedupeKey: 'LOG_WATER',
-      nextPreview: { page: 'WATERLOG', sleeping: false },
-      executor: () => sendGenericCommand({ type: 'LOG_WATER', payload: { wakeIfSleeping: true } })
-    });
-  }, [dispatchCommand]);
+  const refreshHydration = useCallback(async () => {
+    const res = await fetchHydration(DEFAULT_DEVICE_ID);
+    setHydration(res);
+    return res;
+  }, []);
+
+  const saveHydrationConfig = useCallback(async (patch) => {
+    const res = await updateHydrationConfig(patch, DEFAULT_DEVICE_ID);
+    setHydration(res);
+    notify('success', 'Hydration Settings Saved', 'CHITTI will sync the updated schedule automatically.');
+    return res;
+  }, [notify]);
+
+  const dismissReminderFromDashboard = useCallback(async (reminderId) => {
+    const res = await dismissReminderById(reminderId, DEFAULT_DEVICE_ID);
+    await refreshConnection({ full: false, skipAuthCheck: true, immediate: true }).catch(() => {});
+    notify('info', 'Reminder Dismissed', 'Reminder marked dismissed on backend.');
+    return res;
+  }, [notify, refreshConnection]);
+
+  const snoozeReminderFromDashboard = useCallback(async (reminderId, snoozeMinutes = 15) => {
+    const res = await snoozeReminderById(reminderId, snoozeMinutes, DEFAULT_DEVICE_ID);
+    await refreshConnection({ full: false, skipAuthCheck: true, immediate: true }).catch(() => {});
+    notify('info', 'Reminder Snoozed', `Snoozed for ${snoozeMinutes} minutes.`);
+    return res;
+  }, [notify, refreshConnection]);
+
+  const triggerWaterLog = useCallback(async () => {
+    const idemKey = `dash_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    try {
+      const res = await logHydrationIntake({ incrementBy: 1, idempotencyKey: idemKey }, DEFAULT_DEVICE_ID);
+      setHydration(res);
+      notify('success', 'Water Logged (+1)', `Today: ${res.intake?.waterCount ?? 0} / ${res.intake?.waterGoal ?? 8} glasses`);
+      if (deviceRef.current?.online) {
+        sendGenericCommand({
+          type: 'PAGE',
+          payload: { page: 'WATERLOG', durationMs: 3400, wakeIfSleeping: true }
+        }).catch(() => {});
+      }
+      return res;
+    } catch (err) {
+      notify('error', 'Water Log Failed', err.message);
+      throw err;
+    }
+  }, [notify]);
 
   const triggerWeatherRefresh = useCallback(() => {
     return dispatchCommand({
@@ -832,6 +1001,41 @@ export function ChittiProvider({ children }) {
     if (!backendOnline || !authed) return undefined;
 
     loadProactiveState();
+    let cancelled = false;
+    fetchDashboardSettings(DEFAULT_DEVICE_ID)
+      .then((res) => {
+        if (cancelled || !res?.ok) return;
+        const reconciled = reconcileRemoteSettings({
+          localValues: prefsStateRef.current.values,
+          hasExplicit: prefsStateRef.current.hasExplicit,
+          meta: prefsStateRef.current.meta,
+          remoteSettings: res.settings,
+          remoteUpdatedAt: res.updatedAt
+        });
+        prefsStateRef.current.values = reconciled.nextValues;
+        prefsStateRef.current.hasExplicit = reconciled.nextExplicit;
+        writePrefsMeta(reconciled.nextMeta);
+
+        if (reconciled.adoptedFields.moodSyncEnabled) {
+          setMoodSyncEnabledState(reconciled.nextValues.moodSyncEnabled);
+          try { localStorage.setItem(STORAGE_KEYS.MOOD_SYNC_ENABLED, String(reconciled.nextValues.moodSyncEnabled)); } catch {}
+        }
+        if (reconciled.adoptedFields.displayTextAlign) {
+          setDisplayTextAlignState(reconciled.nextValues.displayTextAlign);
+          setPreviewState((prev) => ({ ...prev, customAlign: reconciled.nextValues.displayTextAlign }));
+          try { localStorage.setItem(STORAGE_KEYS.DISPLAY_TEXT_ALIGN, reconciled.nextValues.displayTextAlign); } catch {}
+        }
+        if (reconciled.adoptedFields.displayTextSize) {
+          setDisplayTextSizeState(reconciled.nextValues.displayTextSize);
+          setPreviewState((prev) => ({ ...prev, customSize: reconciled.nextValues.displayTextSize }));
+          try { localStorage.setItem(STORAGE_KEYS.DISPLAY_TEXT_SIZE, reconciled.nextValues.displayTextSize); } catch {}
+        }
+
+        if (Object.keys(reconciled.dirtyPatch).length > 0) {
+          persistDashboardPrefs(reconciled.dirtyPatch);
+        }
+      })
+      .catch(() => {});
     const initialTimer = setTimeout(() => {
       runProactiveCheckNow();
     }, 4000);
@@ -840,14 +1044,56 @@ export function ChittiProvider({ children }) {
     }, 35000);
 
     return () => {
+      cancelled = true;
       clearTimeout(initialTimer);
       clearInterval(interval);
     };
-  }, [authState.authRequired, authState.authenticated, backendOnline, loadProactiveState, runProactiveCheckNow]);
+  }, [authState.authRequired, authState.authenticated, backendOnline, loadProactiveState, persistDashboardPrefs, runProactiveCheckNow, writePrefsMeta]);
+
+  const statusSemantics = useMemo(() => {
+    const hasTelemetry = Boolean(device?.registered && device?.lastSeenAt);
+    const hasSleepBool = Boolean(device?.status && typeof device.status.sleeping === 'boolean');
+    const lastKnownOledState = hasSleepBool
+      ? (device.status.sleeping ? 'SLEEPING' : 'AWAKE')
+      : 'UNKNOWN';
+
+    let connectivityState = 'UNKNOWN';
+    if (!backendOnline && !hasTelemetry) {
+      connectivityState = 'UNKNOWN';
+    } else if (!backendOnline) {
+      connectivityState = 'UNKNOWN';
+    } else if (!device?.registered) {
+      connectivityState = authState.checked && !authState.authenticated && authState.authRequired
+        ? 'UNKNOWN'
+        : 'OFFLINE';
+    } else {
+      connectivityState = device.online ? 'ONLINE' : 'OFFLINE';
+    }
+
+    let freshnessState = 'UNKNOWN';
+    if (hasTelemetry) {
+      freshnessState = (backendOnline && device?.online && !lastSyncError) ? 'CURRENT' : 'STALE';
+    }
+
+    const oledState = (connectivityState === 'ONLINE' && freshnessState === 'CURRENT')
+      ? lastKnownOledState
+      : 'UNKNOWN';
+
+    return {
+      connectivityState,
+      oledState,
+      lastKnownOledState,
+      freshnessState
+    };
+  }, [authState.authRequired, authState.authenticated, authState.checked, backendOnline, device, lastSyncError]);
 
   const value = useMemo(() => ({
     device,
-    deviceOnline: Boolean(device?.online),
+    deviceOnline: statusSemantics.connectivityState === 'ONLINE',
+    connectivityState: statusSemantics.connectivityState,
+    oledState: statusSemantics.oledState,
+    lastKnownOledState: statusSemantics.lastKnownOledState,
+    freshnessState: statusSemantics.freshnessState,
     confirmedStatus: device?.status || null,
     pendingCount,
     recentCommands,
@@ -871,6 +1117,12 @@ export function ChittiProvider({ children }) {
     setSoundEnabled,
     autoPollEnabled,
     setAutoPollEnabled,
+    moodSyncEnabled,
+    setMoodSyncEnabled,
+    displayTextAlign,
+    setDisplayTextAlign,
+    displayTextSize,
+    setDisplayTextSize,
     textHistory,
     showIntro,
     replayIntro,
@@ -888,12 +1140,19 @@ export function ChittiProvider({ children }) {
     proactivePrefs,
     proactiveStatus,
     proactiveMessages,
+    hydration,
+    activeReminderState,
+    refreshHydration,
+    saveHydrationConfig,
+    dismissReminderFromDashboard,
+    snoozeReminderFromDashboard,
     notificationPermission,
     saveProactivePrefs,
     runProactiveCheckNow,
     requestBrowserNotifications
   }), [
     device,
+    statusSemantics,
     pendingCount,
     recentCommands,
     capabilities,
@@ -905,6 +1164,8 @@ export function ChittiProvider({ children }) {
     previewState,
     syncTracker,
     notifications,
+    hydration,
+    activeReminderState,
     dismissNotification,
     notify,
     introEnabled,
@@ -915,6 +1176,12 @@ export function ChittiProvider({ children }) {
     setSoundEnabled,
     autoPollEnabled,
     setAutoPollEnabled,
+    moodSyncEnabled,
+    setMoodSyncEnabled,
+    displayTextAlign,
+    setDisplayTextAlign,
+    displayTextSize,
+    setDisplayTextSize,
     textHistory,
     showIntro,
     replayIntro,
@@ -929,6 +1196,10 @@ export function ChittiProvider({ children }) {
     triggerPage,
     triggerWaterLog,
     triggerWeatherRefresh,
+    refreshHydration,
+    saveHydrationConfig,
+    dismissReminderFromDashboard,
+    snoozeReminderFromDashboard,
     proactivePrefs,
     proactiveStatus,
     proactiveMessages,

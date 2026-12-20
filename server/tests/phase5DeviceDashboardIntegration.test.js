@@ -552,6 +552,9 @@ test('Phase 5 (Client): Double-click dedupe across commands, reconnect ACK recon
     const offlineMockState = {
       device: { deviceId: 'CHITTI_001', registered: true, online: false, statusAgeMs: 42000, lastSeenAt: '2026-12-20T09:00:00Z', heartbeatCount: 9 },
       deviceOnline: false,
+      connectivityState: 'OFFLINE',
+      oledState: 'UNKNOWN',
+      freshnessState: 'OFFLINE',
       confirmedStatus: {
         emotion: 'EXCITED',
         page: 'WEATHER',
@@ -581,7 +584,8 @@ test('Phase 5 (Client): Double-click dedupe across commands, reconnect ACK recon
     try {
       hStatus.mount(() => DevStatusMod.default());
       const statusText = hStatus.textContent(hStatus.getTree());
-      assert.match(statusText, /N\/A \(Offline\)/);
+      assert.match(statusText, /No current OLED telemetry/);
+      assert.match(statusText, /OFFLINE/i);
       assert.doesNotMatch(statusText, /Up 999s/);
     } finally {
       hStatus.unmount();

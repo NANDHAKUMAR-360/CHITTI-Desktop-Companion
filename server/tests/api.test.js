@@ -329,7 +329,7 @@ test('10. Invalid request handling returns structured 400/404 errors', async () 
 });
 
 test('11. Offline device detection & persistent JSON store survival', async () => {
-  const srv1 = await startTestServer({ deviceOfflineThresholdMs: 100 });
+  const srv1 = await startTestServer({ deviceOfflineThresholdMs: 300 });
   const sharedStorage = srv1.storageFile;
   const sharedTmpDir = srv1.tmpDir;
 
@@ -356,8 +356,8 @@ test('11. Offline device detection & persistent JSON store survival', async () =
     });
     assert.equal(onlineCheck.data.device.online, true);
 
-    // Wait past offline threshold (100 ms)
-    await new Promise((r) => setTimeout(r, 150));
+    // Wait past offline threshold (300 ms)
+    await new Promise((r) => setTimeout(r, 360));
 
     const offlineCheck = await srv1.request('GET', '/api/device/status?deviceId=CHITTI_001', {
       headers: { Authorization: `Bearer ${TEST_TOKEN}` }
@@ -370,7 +370,7 @@ test('11. Offline device detection & persistent JSON store survival', async () =
 
     // Re-open app against same JSON store file to verify persistence
     const srv2 = await startTestServer({
-      deviceOfflineThresholdMs: 100,
+      deviceOfflineThresholdMs: 300,
       storageFile: sharedStorage
     });
     try {

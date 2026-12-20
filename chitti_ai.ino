@@ -36,8 +36,15 @@
 #include <freertos/queue.h>
 #include <freertos/semphr.h>
 #include "secrets.h"
+#include "reminder_types.h"
+#include "reminder_queue.h"
+#include "reminder_storage.h"
+#include "reminder_touch.h"
+#include "reminder_sync.h"
+#include "reminder_manager.h"
+#include "reminder_display.h"
 
-#define FIRMWARE_VERSION "4.4.0"
+#define FIRMWARE_VERSION CHITTI_FIRMWARE_VERSION
 
 U8G2_SH1106_128X64_NONAME_F_HW_I2C u8g2(U8G2_R0, U8X8_PIN_NONE);
 
@@ -92,7 +99,7 @@ enum Emotion {
   SURPRISED, CURIOUS, CONFUSED, EXCITED, LOVE, DIZZY,
   EMOTION_COUNT
 };
-enum Page { PAGE_FACE, PAGE_CLOCK, PAGE_WEATHER, PAGE_TODAY, PAGE_WATER, PAGE_WATERLOG, PAGE_CUSTOM_TEXT };
+enum Page { PAGE_FACE, PAGE_CLOCK, PAGE_WEATHER, PAGE_TODAY, PAGE_WATER, PAGE_WATERLOG, PAGE_CUSTOM_TEXT, PAGE_REMINDER };
 enum FxMode { FX_NONE, FX_RAIN, FX_SNOW, FX_SUN, FX_CLOUD, FX_STARS };
 enum PType { PT_HEART, PT_SPARK, PT_TEAR, PT_STEAM, PT_Z, PT_QUEST, PT_EXCL, PT_STAR };
 enum NetCmdType : uint8_t {
@@ -129,6 +136,8 @@ struct NetCommand {
   NetCmdType type;
   Emotion emotion;
   Page page;
+  TextAlignMode textAlign;
+  TextSizeMode textSize;
   unsigned long durationMs;
   int priority;
   bool wakeIfSleeping;
@@ -151,6 +160,8 @@ struct StatusSnapshot {
   int batPct;
   int waterCount;
   int waterGoal;
+  bool waterInitializedToday;
+  bool waterBootReconciled;
   bool weatherOK;
   float wxTemp;
   int wxHumidity;
@@ -184,8 +195,14 @@ const char* emotionUpperNames[] = {
 };
 
 const char* pageNames[] = {
-  "FACE", "CLOCK", "WEATHER", "TODAY", "WATER", "WATERLOG", "CUSTOM_TEXT"
+  "FACE", "CLOCK", "WEATHER", "TODAY", "WATER", "WATERLOG", "CUSTOM_TEXT", "REMINDER"
 };
+
+const char* wirePageName(Page p) {
+  if (p == PAGE_REMINDER) return "CUSTOM_TEXT";
+  if (p >= PAGE_FACE && p <= PAGE_CUSTOM_TEXT) return pageNames[(int)p];
+  return "FACE";
+}
 
 const int PR_LOW = 1, PR_MID = 2, PR_HIGH = 3, PR_MAX = 4;
 
@@ -348,18 +365,55 @@ bool debugPrint = false;
 unsigned long nextBlink = 0, nextLook = 0, nextFrame = 0, nextSensor = 0;
 unsigned long nextDebug = 0, nextSpawn = 0, nextSlow = 0, nextQuirk = 0, nextLonely = 0, nextNag = 0, nextDiag = 0;
 
-// Stage 1 / 4.2 / 4.3: backend integration primitives (Core 0 <-> Core 1)
+// Stage 1 / 4.2 / 4.3 / 7.6: backend integration & persistent reminder primitives
 const int NET_CMD_QUEUE_LEN = 16;
 const int NET_ACK_QUEUE_LEN = 32;
 QueueHandle_t netCmdQueue = NULL;
 QueueHandle_t ackCmdQueue = NULL;
 SemaphoreHandle_t statusMutex = NULL;
+SemaphoreHandle_t reminderSyncMutex = NULL;
 TaskHandle_t weatherTaskHandle = NULL;
 TaskHandle_t chittiLoopTaskHandle = NULL;
 StatusSnapshot statusSnap = {};
 char customTitle[24] = "CHITTI";
 char customBody[128] = "";
+TextAlignMode customTextAlign = TXT_ALIGN_LEFT;
+TextSizeMode customTextSize = TXT_SIZE_MEDIUM;
 char todayOccBuf[32] = "";
+
+// Stage 7.6: Persistent OLED Reminder Engine (Core 1) + Cross-core Sync Bridge
+ReminderManager reminderManager(getEsp32NvsBackend());
+ReminderTouchHandler reminderTouchHandler;
+unsigned long reminderShownSinceMs = 0;
+unsigned long reminderDismissAnimEnd = 0;
+ReminderCategory reminderDismissAnimCat = REM_CAT_CUSTOM;
+bool reminderDismissAnimHasNext = false;
+static const unsigned long REM_DISMISS_ANIM_MS = 1600UL;
+char lastShownReminderId[48] = "";
+static char sleepSuppressedRemId[48] = "";
+
+struct ReminderSyncBridge {
+  char activeReminderId[48];
+  ReminderSyncEvent pendingEvents[MAX_PENDING_REM_EVENTS];
+  size_t pendingEventCount;
+  PendingWaterOp pendingWaterOps[MAX_PENDING_WATER_OPS];
+  size_t pendingWaterOpCount;
+  bool waterInitializedToday;
+  bool waterBootReconciled;
+  ReminderSyncEvent ackedEvents[MAX_PENDING_REM_EVENTS];
+  size_t ackedEventCount;
+  bool hasServerUpdate;
+  ParsedServerSync serverSync;
+};
+
+static ReminderSyncBridge remBridge = {};
+volatile bool reminderEventsWaiting = false;
+volatile bool waterOpsWaiting = false;
+
+uint32_t currentEpochSec() {
+  time_t nowSec = time(nullptr);
+  return (nowSec >= CHITTI_MIN_VALID_EPOCH) ? (uint32_t)nowSec : 0;
+}
 
 // life
 bool sleeping = false;
@@ -958,8 +1012,9 @@ void drawEyes(Emotion e, int lid) {
   }
 
   if (charging && batPct >= 0) {
-    char b[8];
-    snprintf(b, sizeof(b), "%d%%", batPct);
+    int safeBatPct = (batPct > 100) ? 100 : batPct;
+    char b[16];
+    snprintf(b, sizeof(b), "%d%%", safeBatPct);
     u8g2.setDrawColor(1);
     u8g2.setFont(u8g2_font_5x7_tr);
     u8g2.drawStr(2, 63, b);
@@ -1012,16 +1067,26 @@ bool fetchWeatherNow() {
   String p = http.getString();
   http.end();
 
+  const char* bodyStart = p.c_str();
+  const char* bodyEnd = bodyStart + p.length();
   int c = p.indexOf("\"current\":{");
   if (c < 0) return false;
-  float t = getNum(p, "temperature_2m", c);
-  float h = getNum(p, "relative_humidity_2m", c);
-  float w = getNum(p, "weather_code", c);
+  const char* curObj = bodyStart + c + 10; // points to '{' of "current":{...}
+  const char* curEnd = jsonSkipValue(curObj, bodyEnd);
+  if (!curEnd || curEnd <= curObj) return false;
+
+  int spanStart = (int)(curObj - bodyStart);
+  int spanLen = (int)(curEnd - curObj);
+  String curSlice = p.substring(spanStart, spanStart + spanLen);
+
+  float t = getNum(curSlice, "temperature_2m", 0);
+  float h = getNum(curSlice, "relative_humidity_2m", 0);
+  float w = getNum(curSlice, "weather_code", 0);
   if (isnan(t) || isnan(h) || isnan(w)) return false;
 
+  wxCode = (int)lroundf(w);
+  wxHumidity = (int)lroundf(h);
   wxTemp = t;
-  wxHumidity = (int)h;
-  wxCode = (int)w;
   lastWeather = millis();
   weatherOK = true;
   Serial.print("Weather: ");
@@ -1102,168 +1167,23 @@ void consumePendingAckIds(size_t count) {
   pendingAckCount = remaining;
 }
 
-const char* jsonSkipWs(const char* p, const char* end) {
-  while (p < end && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')) p++;
-  return p;
-}
-
-const char* jsonSkipString(const char* p, const char* end) {
-  if (p >= end || *p != '"') return p;
-  p++;
-  while (p < end) {
-    if (*p == '\\') {
-      p += (p + 1 < end) ? 2 : 1;
-      continue;
-    }
-    if (*p == '"') return p + 1;
-    p++;
-  }
-  return end;
-}
-
-const char* jsonSkipValue(const char* p, const char* end) {
-  p = jsonSkipWs(p, end);
-  if (p >= end) return end;
-  if (*p == '"') return jsonSkipString(p, end);
-  if (*p == '{' || *p == '[') {
-    char openCh = *p;
-    char closeCh = (openCh == '{') ? '}' : ']';
-    int depth = 0;
-    while (p < end) {
-      if (*p == '"') {
-        p = jsonSkipString(p, end);
-        continue;
-      }
-      if (*p == openCh) depth++;
-      else if (*p == closeCh) {
-        depth--;
-        if (depth == 0) return p + 1;
-      }
-      p++;
-    }
-    return end;
-  }
-  while (p < end && *p != ',' && *p != '}' && *p != ']' && *p != ' ' && *p != '\t' && *p != '\r' && *p != '\n') {
-    p++;
-  }
-  return p;
-}
-
-const char* jsonFindKeyInObject(const char* objStart, const char* objEnd, const char* key, const char** valEndOut = nullptr) {
-  const char* p = jsonSkipWs(objStart, objEnd);
-  if (p >= objEnd || *p != '{') return nullptr;
-  p++;
-  size_t keyLen = strlen(key);
-
-  while (p < objEnd) {
-    p = jsonSkipWs(p, objEnd);
-    if (p >= objEnd || *p == '}') break;
-    if (*p == ',') { p++; continue; }
-    if (*p != '"') break;
-
-    const char* kStart = p + 1;
-    const char* afterKey = jsonSkipString(p, objEnd);
-    size_t tokLen = (afterKey > kStart && *(afterKey - 1) == '"') ? (size_t)((afterKey - 1) - kStart) : 0;
-
-    p = jsonSkipWs(afterKey, objEnd);
-    if (p >= objEnd || *p != ':') break;
-    p = jsonSkipWs(p + 1, objEnd);
-    const char* vEnd = jsonSkipValue(p, objEnd);
-
-    if (tokLen == keyLen && strncmp(kStart, key, keyLen) == 0) {
-      if (valEndOut) *valEndOut = vEnd;
-      return p;
-    }
-    p = vEnd;
-  }
-  return nullptr;
-}
-
-bool jsonExtractString(const char* valStart, const char* valEnd, char* out, size_t outSize) {
-  if (!out || outSize == 0) return false;
-  out[0] = '\0';
-  valStart = jsonSkipWs(valStart, valEnd);
-  if (valStart >= valEnd || *valStart != '"') return false;
-  const char* p = valStart + 1;
-  size_t w = 0;
-  while (p < valEnd && *p != '"' && w + 1 < outSize) {
-    if (*p == '\\' && p + 1 < valEnd) {
-      p++;
-      switch (*p) {
-        case 'n': out[w++] = '\n'; break;
-        case 'r': out[w++] = '\r'; break;
-        case 't': out[w++] = '\t'; break;
-        case '"': out[w++] = '"'; break;
-        case '\\': out[w++] = '\\'; break;
-        case '/': out[w++] = '/'; break;
-        default: out[w++] = *p; break;
-      }
-      p++;
-    } else {
-      out[w++] = *p++;
-    }
-  }
-  out[w] = '\0';
-  return true;
-}
-
-bool jsonExtractLong(const char* valStart, const char* valEnd, long& out) {
-  valStart = jsonSkipWs(valStart, valEnd);
-  if (valStart >= valEnd) return false;
-  if (*valStart != '-' && !isdigit((unsigned char)*valStart)) return false;
-  out = strtol(valStart, nullptr, 10);
-  return true;
-}
-
-bool jsonExtractBool(const char* valStart, const char* valEnd, bool& out) {
-  valStart = jsonSkipWs(valStart, valEnd);
-  if ((size_t)(valEnd - valStart) >= 4 && strncmp(valStart, "true", 4) == 0) {
-    out = true;
-    return true;
-  }
-  if ((size_t)(valEnd - valStart) >= 5 && strncmp(valStart, "false", 5) == 0) {
-    out = false;
-    return true;
-  }
-  return false;
-}
-
-void jsonAppendEscaped(char* dst, size_t dstSize, size_t& pos, const char* src, bool* overflowOut = nullptr) {
-  if (!src) return;
-  for (size_t i = 0; src[i] != '\0'; i++) {
-    unsigned char ch = (unsigned char)src[i];
-    size_t needed = 0;
-    if (ch == '"' || ch == '\\' || ch == '\n' || ch == '\r' || ch == '\t') {
-      needed = 2;
-    } else if (ch >= 0x20) {
-      needed = 1;
-    }
-    if (needed == 0) continue;
-    if (pos + needed >= dstSize) {
-      if (overflowOut) *overflowOut = true;
-      break;
-    }
-    if (ch == '"' || ch == '\\') {
-      dst[pos++] = '\\';
-      dst[pos++] = (char)ch;
-    } else if (ch == '\n') {
-      dst[pos++] = '\\';
-      dst[pos++] = 'n';
-    } else if (ch == '\r') {
-      dst[pos++] = '\\';
-      dst[pos++] = 'r';
-    } else if (ch == '\t') {
-      dst[pos++] = '\\';
-      dst[pos++] = 't';
-    } else {
-      dst[pos++] = (char)ch;
-    }
-  }
-  if (pos < dstSize) dst[pos] = '\0';
-}
-
-size_t buildSyncRequestBody(char* buf, size_t bufSize, const StatusSnapshot& s, size_t maxAcks, size_t& acksIncluded) {
+size_t buildSyncRequestBody(
+  char* buf,
+  size_t bufSize,
+  const StatusSnapshot& s,
+  size_t maxAcks,
+  size_t& acksIncluded,
+  const char* activeReminderId,
+  const ReminderSyncEvent* remEvents,
+  size_t remEventsCount,
+  size_t& remEventsIncluded,
+  const PendingWaterOp* waterOps,
+  size_t waterOpsCount,
+  size_t& waterOpsIncluded
+) {
   acksIncluded = 0;
+  remEventsIncluded = 0;
+  waterOpsIncluded = 0;
   if (!buf || bufSize < 64) return 0;
 
   size_t pos = 0;
@@ -1287,21 +1207,23 @@ size_t buildSyncRequestBody(char* buf, size_t bufSize, const StatusSnapshot& s, 
   };
 
   int emoIdx = (s.emotion >= 0 && s.emotion < EMOTION_COUNT) ? (int)s.emotion : (int)NEUTRAL;
-  int pgIdx = (s.page >= 0 && s.page <= (int)PAGE_CUSTOM_TEXT) ? (int)s.page : (int)PAGE_FACE;
   int safeBat = (s.batPct < -1) ? -1 : ((s.batPct > 100) ? 100 : s.batPct);
   int safeWater = (s.waterCount < 0) ? 0 : ((s.waterCount > 100) ? 100 : s.waterCount);
   int safeGoal = (s.waterGoal < 1) ? 1 : ((s.waterGoal > 50) ? 50 : s.waterGoal);
   int safeRssi = (s.wifiRssi > 0) ? 0 : ((s.wifiRssi < -127) ? -127 : s.wifiRssi);
 
   appendFmt("{\"deviceId\":\"%s\",\"emotion\":\"%s\",\"page\":\"%s\",",
-            CHITTI_DEVICE_ID, emotionUpperNames[emoIdx], pageNames[pgIdx]);
+            CHITTI_DEVICE_ID, emotionUpperNames[emoIdx], wirePageName(s.page));
   appendFmt("\"sleeping\":%s,\"nightNow\":%s,\"lonelyMode\":%s,\"charging\":%s,",
             s.sleeping ? "true" : "false",
             s.nightNow ? "true" : "false",
             s.lonelyMode ? "true" : "false",
             s.charging ? "true" : "false");
-  appendFmt("\"batPct\":%d,\"waterCount\":%d,\"waterGoal\":%d,\"weatherOK\":%s,",
-            safeBat, safeWater, safeGoal, s.weatherOK ? "true" : "false");
+  appendFmt("\"batPct\":%d,", safeBat);
+  if (s.waterBootReconciled || safeWater > 0) {
+    appendFmt("\"waterCount\":%d,", safeWater);
+  }
+  appendFmt("\"waterGoal\":%d,\"weatherOK\":%s,", safeGoal, s.weatherOK ? "true" : "false");
 
   if (s.weatherOK && isfinite(s.wxTemp)) {
     int safeHum = (s.wxHumidity < 0) ? 0 : ((s.wxHumidity > 100) ? 100 : s.wxHumidity);
@@ -1347,9 +1269,29 @@ size_t buildSyncRequestBody(char* buf, size_t bufSize, const StatusSnapshot& s, 
     appendFmt("\"");
     if (!overflow) acksIncluded++;
   }
-  appendFmt("]}");
+  appendFmt("]");
+
+  appendReminderSyncFields(
+    buf,
+    bufSize,
+    pos,
+    overflow,
+    activeReminderId,
+    remEvents,
+    remEventsCount,
+    MAX_REM_EVENTS_PER_SYNC,
+    remEventsIncluded,
+    waterOps,
+    waterOpsCount,
+    MAX_WATER_OPS_PER_SYNC,
+    &waterOpsIncluded
+  );
+
+  appendFmt("}");
   if (overflow) {
     acksIncluded = 0;
+    remEventsIncluded = 0;
+    waterOpsIncluded = 0;
     return 0;
   }
   return pos;
@@ -1429,6 +1371,25 @@ bool dispatchParsedCommandObject(const char* objStart, const char* objEnd) {
     const char* wv = jsonFindKeyInObject(payVal, payEnd, "wakeIfSleeping", &vEnd);
     if (wv) jsonExtractBool(wv, vEnd, wake);
 
+    char alStr[12] = "";
+    const char* av = jsonFindKeyInObject(payVal, payEnd, "align", &vEnd);
+    if (av && jsonExtractString(av, vEnd, alStr, sizeof(alStr))) {
+      if (strcmp(alStr, "CENTER") == 0) cmd.textAlign = TXT_ALIGN_CENTER;
+      else if (strcmp(alStr, "RIGHT") == 0) cmd.textAlign = TXT_ALIGN_RIGHT;
+      else cmd.textAlign = TXT_ALIGN_LEFT;
+    }
+    char szStr[12] = "";
+    const char* sv = jsonFindKeyInObject(payVal, payEnd, "textSize", &vEnd);
+    if (!sv) sv = jsonFindKeyInObject(payVal, payEnd, "fontSize", &vEnd);
+    if (sv && jsonExtractString(sv, vEnd, szStr, sizeof(szStr))) {
+      if (strcmp(szStr, "SMALL") == 0) cmd.textSize = TXT_SIZE_SMALL;
+      else if (strcmp(szStr, "LARGE") == 0) cmd.textSize = TXT_SIZE_LARGE;
+      else if (strcmp(szStr, "XLARGE") == 0) cmd.textSize = TXT_SIZE_XLARGE;
+      else cmd.textSize = TXT_SIZE_MEDIUM;
+    } else {
+      cmd.textSize = TXT_SIZE_MEDIUM;
+    }
+
     cmd.type = NET_CMD_CUSTOM_TEXT;
     cmd.durationMs = (dur >= 500 && dur <= 60000) ? (unsigned long)dur : 6000UL;
     cmd.wakeIfSleeping = wake;
@@ -1463,6 +1424,25 @@ bool dispatchParsedCommandObject(const char* objStart, const char* objEnd) {
       const char* tv = jsonFindKeyInObject(payVal, payEnd, "text", &vEnd);
       if (tv) jsonExtractString(tv, vEnd, cmd.text, sizeof(cmd.text));
       if (!cmd.text[0]) return false;
+
+      char alStr[12] = "";
+      const char* av = jsonFindKeyInObject(payVal, payEnd, "align", &vEnd);
+      if (av && jsonExtractString(av, vEnd, alStr, sizeof(alStr))) {
+        if (strcmp(alStr, "CENTER") == 0) cmd.textAlign = TXT_ALIGN_CENTER;
+        else if (strcmp(alStr, "RIGHT") == 0) cmd.textAlign = TXT_ALIGN_RIGHT;
+        else cmd.textAlign = TXT_ALIGN_LEFT;
+      }
+      char szStr[12] = "";
+      const char* sv = jsonFindKeyInObject(payVal, payEnd, "textSize", &vEnd);
+      if (!sv) sv = jsonFindKeyInObject(payVal, payEnd, "fontSize", &vEnd);
+      if (sv && jsonExtractString(sv, vEnd, szStr, sizeof(szStr))) {
+        if (strcmp(szStr, "SMALL") == 0) cmd.textSize = TXT_SIZE_SMALL;
+        else if (strcmp(szStr, "LARGE") == 0) cmd.textSize = TXT_SIZE_LARGE;
+        else if (strcmp(szStr, "XLARGE") == 0) cmd.textSize = TXT_SIZE_XLARGE;
+        else cmd.textSize = TXT_SIZE_MEDIUM;
+      } else {
+        cmd.textSize = TXT_SIZE_MEDIUM;
+      }
     }
     cmd.type = NET_CMD_PAGE;
     cmd.page = pg;
@@ -1504,6 +1484,15 @@ bool processSyncResponseBody(const char* body, size_t len) {
     }
   }
 
+  ParsedServerSync parsedSrv = {};
+  if (parseSyncReminderResponse(body, len, parsedSrv)) {
+    if (reminderSyncMutex && xSemaphoreTake(reminderSyncMutex, pdMS_TO_TICKS(10)) == pdTRUE) {
+      remBridge.serverSync = parsedSrv;
+      remBridge.hasServerUpdate = true;
+      xSemaphoreGive(reminderSyncMutex);
+    }
+  }
+
   lastSyncDispatchedCmd = false;
   const char* cmdsEnd = nullptr;
   const char* cmdsVal = jsonFindKeyInObject(root, end, "commands", &cmdsEnd);
@@ -1525,6 +1514,7 @@ bool processSyncResponseBody(const char* body, size_t len) {
       }
     }
   }
+
   return true;
 }
 
@@ -1565,13 +1555,49 @@ bool syncWithBackendNow() {
 
   drainAckQueue();
 
+  char activeRemIdSnap[48] = "";
+  ReminderSyncEvent outRemEvents[MAX_PENDING_REM_EVENTS];
+  size_t outRemEventCount = 0;
+  PendingWaterOp outWaterOps[MAX_PENDING_WATER_OPS];
+  size_t outWaterOpCount = 0;
+  if (reminderSyncMutex && xSemaphoreTake(reminderSyncMutex, pdMS_TO_TICKS(10)) == pdTRUE) {
+    safeCopyStr(activeRemIdSnap, sizeof(activeRemIdSnap), remBridge.activeReminderId);
+    outRemEventCount = remBridge.pendingEventCount;
+    if (outRemEventCount > MAX_PENDING_REM_EVENTS) outRemEventCount = MAX_PENDING_REM_EVENTS;
+    for (size_t i = 0; i < outRemEventCount; i++) {
+      outRemEvents[i] = remBridge.pendingEvents[i];
+    }
+    outWaterOpCount = remBridge.pendingWaterOpCount;
+    if (outWaterOpCount > MAX_PENDING_WATER_OPS) outWaterOpCount = MAX_PENDING_WATER_OPS;
+    for (size_t i = 0; i < outWaterOpCount; i++) {
+      outWaterOps[i] = remBridge.pendingWaterOps[i];
+    }
+    xSemaphoreGive(reminderSyncMutex);
+  }
+
   static char reqBuf[2048];
   size_t sentAckCount = 0;
-  size_t reqLen = buildSyncRequestBody(reqBuf, sizeof(reqBuf), snap, MAX_ACK_BATCH, sentAckCount);
+  size_t sentRemEventCount = 0;
+  size_t sentWaterOpCount = 0;
+  size_t reqLen = buildSyncRequestBody(
+    reqBuf,
+    sizeof(reqBuf),
+    snap,
+    MAX_ACK_BATCH,
+    sentAckCount,
+    activeRemIdSnap,
+    outRemEvents,
+    outRemEventCount,
+    sentRemEventCount,
+    outWaterOps,
+    outWaterOpCount,
+    sentWaterOpCount
+  );
   if (reqLen == 0) {
     Serial.println("[SYNC] Aborted sync: request buffer truncation detected");
     return false;
   }
+  (void)sentWaterOpCount;
 
 #if CHITTI_BACKEND_USE_TLS
   if (!backendTlsConfigured) {
@@ -1643,6 +1669,12 @@ bool syncWithBackendNow() {
 
   // Only remove the batch confirmed by server 200 ok:true
   consumePendingAckIds(sentAckCount);
+  if (sentRemEventCount > 0 && reminderSyncMutex && xSemaphoreTake(reminderSyncMutex, pdMS_TO_TICKS(10)) == pdTRUE) {
+    for (size_t i = 0; i < sentRemEventCount && remBridge.ackedEventCount < MAX_PENDING_REM_EVENTS; i++) {
+      remBridge.ackedEvents[remBridge.ackedEventCount++] = outRemEvents[i];
+    }
+    xSemaphoreGive(reminderSyncMutex);
+  }
   return true;
 }
 
@@ -1665,7 +1697,10 @@ void weatherTask(void* arg) {
         lastNtpSyncAttemptMs = now;
       }
 
-      bool hasPendingAck = (pendingAckCount > 0) || (ackCmdQueue && uxQueueMessagesWaiting(ackCmdQueue) > 0);
+      bool hasPendingAck = (pendingAckCount > 0) ||
+                           (ackCmdQueue && uxQueueMessagesWaiting(ackCmdQueue) > 0) ||
+                           reminderEventsWaiting ||
+                           waterOpsWaiting;
 #if CHITTI_BACKEND_USE_TLS
       if (!isSystemTimeValidForTls()) {
         if ((now - lastNtpSyncAttemptMs) >= 30000UL) {
@@ -1710,19 +1745,25 @@ void requestWeather() {
 
 const char* wxText(int c) {
   if (c == 0) return "Clear sky";
-  if (c <= 2) return "Partly cloudy";
-  if (c == 3) return "Cloudy";
+  if (c == 1) return "Mainly clear";
+  if (c == 2) return "Partly cloudy";
+  if (c == 3) return "Overcast";
   if (c == 45 || c == 48) return "Foggy";
   if (c >= 51 && c <= 57) return "Drizzle";
   if (c >= 61 && c <= 67) return "Rain";
   if (c >= 71 && c <= 77) return "Snow";
   if (c >= 80 && c <= 82) return "Showers";
-  if (c >= 95) return "Thunderstorm";
+  if (c == 85 || c == 86) return "Snow showers";
+  if (c >= 95 && c <= 99) return "Thunderstorm";
   return "Cloudy";
 }
 
+bool isSnowCode(int c) {
+  return (c >= 71 && c <= 77) || c == 85 || c == 86;
+}
+
 bool isRainCode(int c) {
-  return (c >= 51 && c <= 67) || c >= 80;
+  return (c >= 51 && c <= 67) || (c >= 80 && c <= 82) || (c >= 95 && c <= 99);
 }
 
 bool isWinterCold() {
@@ -1742,8 +1783,8 @@ void updateFxMode() {
     m = nightNow ? FX_STARS : FX_NONE;
   } else {
     int c = wxCode;
-    if (isRainCode(c)) m = FX_RAIN;
-    else if ((c >= 71 && c <= 77) || isWinterCold()) m = FX_SNOW;
+    if (isSnowCode(c) || isWinterCold()) m = FX_SNOW;
+    else if (isRainCode(c)) m = FX_RAIN;
     else if (c <= 1) m = nightNow ? FX_STARS : FX_SUN;
     else if (c == 2 || c == 3 || c == 45 || c == 48) m = FX_CLOUD;
   }
@@ -1761,9 +1802,9 @@ void weatherFlash() {
   if (!weatherOK) { trigger(CURIOUS, 1800, PR_LOW); return; }
   int c = wxCode;
   float t = wxTemp;
-  if (isRainCode(c)) react(SAD, 2600, PR_LOW, "It's raining...", 2400);
+  if (isSnowCode(c) || isWinterCold()) react(EXCITED, 2200, PR_LOW, "Brrr, so cold!", 2200);
+  else if (isRainCode(c)) react(SAD, 2600, PR_LOW, "It's raining...", 2400);
   else if (t >= 36) react(SLEEPY, 2600, PR_LOW, "So hot today...", 2400);
-  else if ((c >= 71 && c <= 77) || isWinterCold()) react(EXCITED, 2200, PR_LOW, "Brrr, so cold!", 2200);
   else if (c <= 1 && !nightNow) react(HAPPY, 2200, PR_LOW, "Nice sunny day!", 2200);
   else trigger(CURIOUS, 1800, PR_LOW);
 }
@@ -1786,9 +1827,45 @@ void drawCloud(int cx, int cy) {
   u8g2.drawBox(cx - 8, cy + 3, 18, 6);
 }
 
+void drawPartlyCloudy(int cx, int cy) {
+  u8g2.drawDisc(cx - 9, cy - 7, 5);
+  u8g2.drawLine(cx - 9, cy - 15, cx - 9, cy - 13);
+  u8g2.drawLine(cx - 17, cy - 7, cx - 15, cy - 7);
+  u8g2.drawLine(cx - 15, cy - 13, cx - 13, cy - 11);
+  u8g2.drawLine(cx - 3, cy - 13, cx - 5, cy - 11);
+  drawCloud(cx + 2, cy + 2);
+}
+
+void drawFog(int cx, int cy) {
+  u8g2.drawHLine(cx - 11, cy - 6, 22);
+  u8g2.drawHLine(cx - 13, cy - 2, 26);
+  u8g2.drawHLine(cx - 10, cy + 2, 20);
+  u8g2.drawHLine(cx - 12, cy + 6, 24);
+}
+
 void drawWeatherIcon(int cx, int cy, int code) {
   if (code == 0) {
     drawSun(cx, cy);
+  } else if (code == 1 || code == 2) {
+    drawPartlyCloudy(cx, cy);
+  } else if (code == 45 || code == 48) {
+    drawFog(cx, cy);
+  } else if (code >= 51 && code <= 57) {
+    drawCloud(cx, cy - 4);
+    u8g2.drawDisc(cx - 6, cy + 10, 1);
+    u8g2.drawDisc(cx, cy + 12, 1);
+    u8g2.drawDisc(cx + 6, cy + 10, 1);
+  } else if (isSnowCode(code)) {
+    drawCloud(cx, cy - 4);
+    u8g2.drawLine(cx - 7, cy + 9, cx - 5, cy + 11);
+    u8g2.drawLine(cx - 5, cy + 9, cx - 7, cy + 11);
+    u8g2.drawLine(cx + 5, cy + 9, cx + 7, cy + 11);
+    u8g2.drawLine(cx + 7, cy + 9, cx + 5, cy + 11);
+  } else if (code >= 95 && code <= 99) {
+    drawCloud(cx, cy - 4);
+    u8g2.drawLine(cx + 1, cy + 6, cx - 3, cy + 11);
+    u8g2.drawLine(cx - 3, cy + 11, cx + 2, cy + 11);
+    u8g2.drawLine(cx + 2, cy + 11, cx - 2, cy + 16);
   } else if (isRainCode(code)) {
     drawCloud(cx, cy - 4);
     u8g2.drawLine(cx - 6, cy + 8, cx - 8, cy + 13);
@@ -1824,8 +1901,10 @@ void drawClockPage() {
 
   u8g2.drawHLine(6, 37, 116);
 
-  char dbuf[8];
-  snprintf(dbuf, sizeof(dbuf), "%d/%d", t.tm_mday, t.tm_mon + 1);
+  char dbuf[12];
+  unsigned dayNum = (t.tm_mday >= 1 && t.tm_mday <= 31) ? (unsigned)t.tm_mday : 1U;
+  unsigned monNum = (t.tm_mon >= 0 && t.tm_mon <= 11) ? (unsigned)(t.tm_mon + 1) : 1U;
+  snprintf(dbuf, sizeof(dbuf), "%u/%u", dayNum, monNum);
   u8g2.setFont(u8g2_font_helvB10_tr);
   int dw = u8g2.getStrWidth(dbuf);
   u8g2.drawStr((44 - dw) / 2, 57, dbuf);
@@ -1937,7 +2016,18 @@ void drawTodayPage() {
   u8g2.sendBuffer();
 }
 
-void showCustomTextPage(const char* title, const char* body, unsigned long ms) {
+static int chittiMeasureU8g2Bridge(const char* s, void* ctx) {
+  U8G2* d = static_cast<U8G2*>(ctx);
+  return d ? d->getStrWidth(s) : (int)(strlen(s) * 6);
+}
+
+void showCustomTextPage(
+  const char* title,
+  const char* body,
+  unsigned long ms,
+  TextAlignMode align = TXT_ALIGN_LEFT,
+  TextSizeMode textSize = TXT_SIZE_MEDIUM
+) {
   if (title && title[0]) {
     strncpy(customTitle, title, sizeof(customTitle) - 1);
     customTitle[sizeof(customTitle) - 1] = 0;
@@ -1950,6 +2040,8 @@ void showCustomTextPage(const char* title, const char* body, unsigned long ms) {
   } else {
     customBody[0] = 0;
   }
+  customTextAlign = align;
+  customTextSize = textSize;
   openPage(PAGE_CUSTOM_TEXT, (ms > 0) ? ms : 6000UL);
 }
 
@@ -1958,9 +2050,6 @@ void drawCustomTextPage() {
   u8g2.setDrawColor(1);
 
   bool hasTitle = (customTitle[0] != 0);
-  int y = hasTitle ? 25 : 13;
-  int maxLines = hasTitle ? 4 : 5;
-
   if (hasTitle) {
     u8g2.setFont(u8g2_font_helvB08_tr);
     int tw = u8g2.getStrWidth(customTitle);
@@ -1969,50 +2058,93 @@ void drawCustomTextPage() {
     u8g2.drawHLine(6, 13, 116);
   }
 
-  u8g2.setFont(u8g2_font_6x10_tr);
-  const char* p = customBody;
-  for (int lineIdx = 0; lineIdx < maxLines && *p; lineIdx++) {
-    while (*p == ' ') p++;
-    if (!*p) break;
-    if (*p == '\n') {
-      p++;
-      y += 11;
-      continue;
+  int lineHeight = 11;
+  int maxChars = 20;
+  int maxLines = hasTitle ? 4 : 5;
+  int startY = hasTitle ? 25 : 13;
+
+  switch (customTextSize) {
+    case TXT_SIZE_SMALL:
+      u8g2.setFont(u8g2_font_5x7_tr);
+      lineHeight = 9;
+      maxChars = 24;
+      maxLines = hasTitle ? 5 : 6;
+      startY = hasTitle ? 23 : 10;
+      break;
+    case TXT_SIZE_LARGE:
+      u8g2.setFont(u8g2_font_helvB10_tr);
+      lineHeight = 14;
+      maxChars = 16;
+      maxLines = hasTitle ? 3 : 4;
+      startY = hasTitle ? 27 : 15;
+      break;
+    case TXT_SIZE_XLARGE:
+      u8g2.setFont(u8g2_font_helvB14_tr);
+      lineHeight = 19;
+      maxChars = 12;
+      maxLines = hasTitle ? 2 : 3;
+      startY = hasTitle ? 33 : 20;
+      break;
+    case TXT_SIZE_MEDIUM:
+    default:
+      u8g2.setFont(u8g2_font_6x10_tr);
+      lineHeight = 11;
+      maxChars = 20;
+      maxLines = hasTitle ? 4 : 5;
+      startY = hasTitle ? 25 : 13;
+      break;
+  }
+
+  char lines[6][28] = {};
+  bool truncated = false;
+  int count = wrapReminderLines(
+    customBody,
+    maxChars,
+    120,
+    chittiMeasureU8g2Bridge,
+    &u8g2,
+    lines,
+    maxLines,
+    truncated
+  );
+
+  // Vertically center fewer lines inside the body area nicely when using Center or Large/XLarge
+  int availTop = hasTitle ? 16 : 2;
+  int availH = 64 - availTop;
+  int y = startY;
+  if (count > 0 && (customTextAlign == TXT_ALIGN_CENTER || customTextSize == TXT_SIZE_LARGE || customTextSize == TXT_SIZE_XLARGE)) {
+    int totalH = count * lineHeight;
+    if (totalH < availH) {
+      int topOffset = availTop + (availH - totalH) / 2;
+      y = topOffset + lineHeight - 2;
     }
+  }
 
-    int fit = 0;
-    int lastSpace = -1;
-    char line[24];
-    while (p[fit] && p[fit] != '\n' && fit < 20) {
-      line[fit] = p[fit];
-      line[fit + 1] = 0;
-      if (u8g2.getStrWidth(line) > 120) break;
-      if (p[fit] == ' ') lastSpace = fit;
-      fit++;
+  for (int i = 0; i < count; i++) {
+    char* line = lines[i];
+    if (i == count - 1 && truncated) {
+      int dotsW = u8g2.getStrWidth("...");
+      size_t len = strlen(line);
+      while (len > 0 && ((u8g2.getStrWidth(line) + dotsW > 120) || (len + 3 >= sizeof(lines[0])))) {
+        line[--len] = '\0';
+      }
+      while (len > 0 && line[len - 1] == ' ') {
+        line[--len] = '\0';
+      }
+      if (len + 3 < sizeof(lines[0])) {
+        strcpy(line + len, "...");
+      }
     }
-
-    int len = fit;
-    if (p[fit] && p[fit] != '\n' && p[fit] != ' ' && lastSpace > 0) {
-      len = lastSpace;
+    int lw = u8g2.getStrWidth(line);
+    int x = 4;
+    if (customTextAlign == TXT_ALIGN_CENTER) {
+      x = (lw < 128) ? ((128 - lw) / 2) : 2;
+    } else if (customTextAlign == TXT_ALIGN_RIGHT) {
+      x = (lw < 124) ? (124 - lw) : 2;
     }
-    if (len <= 0) len = 1;
-
-    strncpy(line, p, len);
-    line[len] = 0;
-    while (len > 0 && line[len - 1] == ' ') line[--len] = 0;
-
-    const char* next = p + len;
-    while (*next == ' ') next++;
-    if (*next == '\n') next++;
-
-    if (lineIdx == maxLines - 1 && *next != 0) {
-      if (len > 17) len = 17;
-      strcpy(line + len, "...");
-    }
-
-    u8g2.drawStr(4, y, line);
-    p = next;
-    y += 11;
+    if (x < 2) x = 2;
+    u8g2.drawStr(x, y, line);
+    y += lineHeight;
   }
   u8g2.sendBuffer();
 }
@@ -2063,45 +2195,7 @@ void drawBottle(float px, float py, float ang, float level) {
 }
 
 void drawWaterPage(unsigned long now) {
-  float t = (float)(now - waterStart);
-  float px = 70, py = 40, tilt = 0, level = 1;
-  if (t < 900) px = 150 - 80 * easeOut(t / 900.0f);
-  if (t >= 900 && t < 1700) tilt = easeOut((t - 900) / 800.0f);
-  else if (t >= 1700 && t < 3800) tilt = 1;
-  else if (t >= 3800 && t < 4500) tilt = 1 - easeOut((t - 3800) / 700.0f);
-  if (t >= 1700 && t < 3800) level = 1.0f - 0.65f * ((t - 1700) / 2100.0f);
-  else if (t >= 3800) level = 0.35f;
-  float ang = -1.25f * tilt;
-  px -= 8 * tilt;
-  bool drinking = (t >= 1500 && t < 3900);
-
-  u8g2.clearBuffer();
-  u8g2.setDrawColor(1);
-  u8g2.drawRBox(10, 12, 16, 18, 6);
-  u8g2.drawRBox(34, 12, 16, 18, 6);
-  if (drinking) {                                   // ^ ^ sirikkira kannu
-    u8g2.setDrawColor(0);
-    u8g2.drawDisc(18, 33, 10);
-    u8g2.drawDisc(42, 33, 10);
-    u8g2.setDrawColor(1);
-  }
-  int mr = drinking ? 3 + (int)((now / 110) % 2) * 2 : 2;
-  u8g2.drawCircle(30, 44, mr);                      // vaai (glug glug)
-
-  drawBottle(px, py, ang, level);
-  if (drinking) {                                   // bubbles
-    for (int i = 0; i < 2; i++) {
-      float by = 8.0f - (float)(((now / 90) + i * 6) % 14);
-      int bx, byi;
-      rotPt(i ? 2.0f : -2.0f, by, ang, px, py, bx, byi);
-      u8g2.drawCircle(bx, byi, 1);
-    }
-  }
-
-  u8g2.setFont(u8g2_font_6x10_tr);
-  const char* msg = "Drink water!";
-  u8g2.drawStr((128 - u8g2.getStrWidth(msg)) / 2, 62, msg);
-  u8g2.sendBuffer();
+  drawWaterDropletAnimationFrame(u8g2, now, waterStart, "Drink water!");
 }
 
 void drawGlass(int x, int y, bool filled) {
@@ -2113,17 +2207,26 @@ void drawGlass(int x, int y, bool filled) {
 }
 
 void drawWaterLogPage() {
+  int curWater = reminderManager.waterCount();
+  int curGoal = reminderManager.waterGoal();
+  int iconsToDraw = (curGoal <= 8) ? curGoal : 8;
+
   u8g2.clearBuffer();
   u8g2.setDrawColor(1);
   u8g2.setFont(u8g2_font_helvB10_tr);
   const char* title = "Water today";
   u8g2.drawStr((128 - u8g2.getStrWidth(title)) / 2, 13, title);
-  for (int i = 0; i < WATER_GOAL; i++) drawGlass(4 + i * 15, 22, i < waterCount);
+  int startX = (128 - (iconsToDraw * 15 - 5)) / 2;
+  if (startX < 4) startX = 4;
+  for (int i = 0; i < iconsToDraw; i++) {
+    int filledThreshold = (curGoal <= 8) ? curWater : ((curWater * 8) / curGoal);
+    drawGlass(startX + i * 15, 22, i < filledThreshold);
+  }
   char b[24];
-  snprintf(b, sizeof(b), "%d / %d glasses", waterCount, WATER_GOAL);
+  snprintf(b, sizeof(b), "%d / %d glasses", curWater, curGoal);
   u8g2.setFont(u8g2_font_6x10_tr);
   u8g2.drawStr((128 - u8g2.getStrWidth(b)) / 2, 54, b);
-  if (waterCount >= WATER_GOAL) {
+  if (curWater >= curGoal) {
     const char* g = "Goal done!";
     u8g2.drawStr((128 - u8g2.getStrWidth(g)) / 2, 63, g);
   }
@@ -2214,14 +2317,12 @@ void setBright(bool full) {
 }
 
 void goToSleep() {
+  const ReminderItem* activeRem = reminderManager.getDisplayed();
+  if (activeRem && activeRem->id[0]) {
+    safeCopyStr(sleepSuppressedRemId, sizeof(sleepSuppressedRemId), activeRem->id);
+  }
   page = PAGE_FACE;
   blinkStep = -1;
-  FaceP sl = targetFace(SLEEPY);
-  for (int l = 0; l <= 19; l += 3) {
-    updateFace(sl, 70);
-    drawEyes(SLEEPY, l);
-    delay(70);
-  }
   sleeping = true;
   sleptAtNight = nightNow;
   refAx = ax; refAy = ay; refAz = az;
@@ -2230,8 +2331,16 @@ void goToSleep() {
   msg2At = 0;
   lonelyMode = false;
   forceSleepAt = 0;
+  updateStatusSnapshot(millis());
+  FaceP sl = targetFace(SLEEPY);
+  for (int l = 0; l <= 19; l += 3) {
+    updateFace(sl, 70);
+    drawEyes(SLEEPY, l);
+    delay(70);
+  }
   setBright(false);                       // thookkathula screen dim (battery + OLED life)
   nextSpawn = millis() + 600;
+  updateStatusSnapshot(millis());
   Serial.println("Sleeping...");
 }
 
@@ -2244,6 +2353,7 @@ void wakeSoft() {
   page = PAGE_FACE;
   lastInteraction = now;
   nextBlink = now + 3500;
+  updateStatusSnapshot(now);
   Serial.println("Soft wake");
 }
 
@@ -2269,6 +2379,7 @@ void wakeUp() {
     showMsg("Oh! Hi...", 2200);
   }
   nextBlink = now + 3500;
+  updateStatusSnapshot(now);
   Serial.println(grumpy ? "Woke up (grumpy)" : "Woke up");
 }
 
@@ -2281,6 +2392,7 @@ void naturalWake(const struct tm& t) {
   clearParticles();
   page = PAGE_FACE;
   lastInteraction = now;
+  updateStatusSnapshot(now);
   FaceP sl = targetFace(SLEEPY);
   for (int l = 19; l >= 0; l -= 2) {
     updateFace(sl, 60);
@@ -2296,6 +2408,7 @@ void naturalWake(const struct tm& t) {
     lastOccKey = key;
     todayPageAt = now + 4200;
   }
+  updateStatusSnapshot(millis());
   Serial.println("Natural wake up");
 }
 
@@ -2365,21 +2478,31 @@ void startWater() {
   Serial.println("Water reminder");
 }
 
-void logWater() {
-  if (waterCount < 20) waterCount++;
-  openPage(PAGE_WATERLOG, 3400);
-  afterPage = PAGE_WATERLOG;
-  if (waterCount == WATER_GOAL) {
-    afterEmo = LOVE;
-    strncpy(afterMsg, "Goal done! Great!", 23);
-  } else if (waterCount > WATER_GOAL) {
-    afterEmo = HAPPY;
-    strncpy(afterMsg, "Hydrated hero!", 23);
-  } else {
-    afterEmo = HAPPY;
-    strncpy(afterMsg, "Nice! Keep going!", 23);
+void logWaterWithOpId(const char* customOpId) {
+  reminderManager.logWaterOfflineSafe(1, customOpId, currentEpochSec());
+  waterCount = reminderManager.waterCount();
+  int goal = reminderManager.waterGoal();
+  reminderManager.flushDirtyToNvs();
+  publishReminderSyncBridge();
+  if (page != PAGE_REMINDER) {
+    openPage(PAGE_WATERLOG, 3400);
+    afterPage = PAGE_WATERLOG;
+    if (waterCount == goal) {
+      afterEmo = LOVE;
+      strncpy(afterMsg, "Goal done! Great!", 23);
+    } else if (waterCount > goal) {
+      afterEmo = HAPPY;
+      strncpy(afterMsg, "Hydrated hero!", 23);
+    } else {
+      afterEmo = HAPPY;
+      strncpy(afterMsg, "Nice! Keep going!", 23);
+    }
+    afterMsg[23] = 0;
   }
-  afterMsg[23] = 0;
+}
+
+void logWater() {
+  logWaterWithOpId(nullptr);
 }
 
 void idleQuirk(unsigned long now) {
@@ -2529,8 +2652,120 @@ bool readTouch(unsigned long now) {
   return touchStable;
 }
 
+void publishReminderSyncBridge() {
+  if (!reminderSyncMutex) return;
+  if (xSemaphoreTake(reminderSyncMutex, pdMS_TO_TICKS(5)) == pdTRUE) {
+    safeCopyStr(remBridge.activeReminderId, sizeof(remBridge.activeReminderId), reminderManager.activeServerReminderId());
+    remBridge.pendingEventCount = reminderManager.pendingEventCount();
+    for (size_t i = 0; i < remBridge.pendingEventCount && i < MAX_PENDING_REM_EVENTS; i++) {
+      remBridge.pendingEvents[i] = reminderManager.pendingEvents()[i];
+    }
+    remBridge.pendingWaterOpCount = reminderManager.pendingWaterOpCount();
+    for (size_t i = 0; i < remBridge.pendingWaterOpCount && i < MAX_PENDING_WATER_OPS; i++) {
+      remBridge.pendingWaterOps[i] = reminderManager.pendingWaterOps()[i];
+    }
+    remBridge.waterInitializedToday = reminderManager.isWaterInitializedToday();
+    remBridge.waterBootReconciled = reminderManager.isWaterBootReconciled();
+    reminderEventsWaiting = (remBridge.pendingEventCount > 0);
+    waterOpsWaiting = (remBridge.pendingWaterOpCount > 0);
+    xSemaphoreGive(reminderSyncMutex);
+  }
+}
+
+void processReminderEngine(unsigned long now) {
+  ParsedServerSync srvUpdate = {};
+  bool hasSrv = false;
+  ReminderSyncEvent acked[MAX_PENDING_REM_EVENTS];
+  size_t ackedCnt = 0;
+
+  if (reminderSyncMutex && xSemaphoreTake(reminderSyncMutex, pdMS_TO_TICKS(5)) == pdTRUE) {
+    if (remBridge.ackedEventCount > 0) {
+      ackedCnt = remBridge.ackedEventCount;
+      for (size_t i = 0; i < ackedCnt; i++) acked[i] = remBridge.ackedEvents[i];
+      remBridge.ackedEventCount = 0;
+    }
+    if (remBridge.hasServerUpdate) {
+      srvUpdate = remBridge.serverSync;
+      remBridge.hasServerUpdate = false;
+      hasSrv = true;
+    }
+    xSemaphoreGive(reminderSyncMutex);
+  }
+
+  uint32_t epochSec = currentEpochSec();
+  if (ackedCnt > 0) {
+    reminderManager.markEventsSynced(acked, ackedCnt);
+  }
+  if (hasSrv) {
+    struct tm t = {};
+    bool haveTm = getLocalTime(&t, 0) && t.tm_year >= 124;
+    reminderManager.applyServerSync(srvUpdate, haveTm ? &t : nullptr, epochSec);
+    waterCount = reminderManager.waterCount();
+  }
+
+  const ReminderItem* active = reminderManager.evaluateActiveReminder(epochSec);
+
+  if (now >= reminderDismissAnimEnd) {
+    if (active != nullptr) {
+      if (sleeping) {
+        bool sameSuppressed = (sleepSuppressedRemId[0] != '\0' && strcmp(sleepSuppressedRemId, active->id) == 0);
+        if (!sameSuppressed && reminderManager.shouldWakeForReminder(*active, nightNow, forceSleepAt > 0)) {
+          sleepSuppressedRemId[0] = '\0';
+          wakeSoft();
+          page = PAGE_REMINDER;
+          reminderShownSinceMs = now;
+          safeCopyStr(lastShownReminderId, sizeof(lastShownReminderId), active->id);
+        }
+      } else {
+        if (page != PAGE_REMINDER || strcmp(lastShownReminderId, active->id) != 0) {
+          page = PAGE_REMINDER;
+          reminderShownSinceMs = now;
+          safeCopyStr(lastShownReminderId, sizeof(lastShownReminderId), active->id);
+        }
+      }
+    } else {
+      sleepSuppressedRemId[0] = '\0';
+      lastShownReminderId[0] = '\0';
+      if (page == PAGE_REMINDER) {
+        page = PAGE_FACE;
+      }
+    }
+  }
+
+  reminderManager.flushDirtyToNvs();
+  publishReminderSyncBridge();
+}
+
 void updateTouch(unsigned long now) {
   bool t = readTouch(now);
+
+  // Physical touch dismissal interception while PAGE_REMINDER is visible
+  bool dismissTriggered = false;
+  bool remActiveNow = (page == PAGE_REMINDER && now >= reminderDismissAnimEnd && reminderManager.hasActiveReminder());
+  bool remOwnedTouch = reminderTouchHandler.update(remActiveNow, t, now, dismissTriggered);
+  if (dismissTriggered) {
+    ReminderItem dismissedItem = {};
+    if (reminderManager.dismissActiveReminder(REM_DISMISS_TOUCH, currentEpochSec(), &dismissedItem)) {
+      waterCount = reminderManager.waterCount();
+      lastInteraction = now;
+      tapSeq = 0;
+      pokes = 0;
+      sleepSuppressedRemId[0] = '\0';
+      lastShownReminderId[0] = '\0';
+      reminderDismissAnimCat = dismissedItem.category;
+      reminderDismissAnimHasNext = reminderManager.hasActiveReminder();
+      reminderDismissAnimEnd = now + REM_DISMISS_ANIM_MS;
+      reminderManager.flushDirtyToNvs();
+      publishReminderSyncBridge();
+      Serial.printf("[REM] Dismissed '%s' (cat=%d) by touch, waterCount=%d\n",
+                    dismissedItem.id, (int)dismissedItem.category, waterCount);
+    }
+  }
+  if (remOwnedTouch) {
+    wasTouch = t;
+    return;
+  }
+
   bool angryNow = (overrideEmo == ANGRY && now < overrideEnd);
 
   // ---- touch start ----
@@ -2630,6 +2865,7 @@ void resolveTaps(unsigned long now) {
     return;
   }
 
+  if (page == PAGE_REMINDER) return;
   if (n == 3) {                                      // 3 taps = water log
     logWater();
     return;
@@ -2690,13 +2926,36 @@ void scheduler(unsigned long now) {
   if (!getLocalTime(&t, 5) || t.tm_year < 124) return;
 
   int hour = t.tm_hour;
-  int minute = t.tm_min;
+  int year = t.tm_year + 1900;
   curMonth = t.tm_mon;
   nightNow = forceNight || (hour >= 23 || hour < 6);
-  if (t.tm_yday != waterDay) {                        // pudhu naal -> water count 0
-    waterDay = t.tm_yday;
-    waterCount = 0;
+
+  // Sync configurable water schedule, daily rollover, and persistent sticky water reminders
+  reminderManager.onTimeTick(t, currentEpochSec(), nightNow, forceSleepAt > 0);
+  waterCount = reminderManager.waterCount();
+
+  // Persistent static BIRTHDAYS[] sticky celebrations (preserves all multiple same-day birthdays;
+  // DismissedHistory suppresses individually touched IDs for the current year slot)
+  for (size_t i = 0; i < sizeof(BIRTHDAYS) / sizeof(BIRTHDAYS[0]); i++) {
+    const Occasion& b = BIRTHDAYS[i];
+    if (b.d != 0 && b.d == t.tm_mday && b.m == t.tm_mon + 1 && (b.y == 0 || b.y == year)) {
+      char bId[48];
+      char bSlot[32];
+      snprintf(bSlot, sizeof(bSlot), "%04d-%02d-%02d", year, t.tm_mon + 1, t.tm_mday);
+      snprintf(bId, sizeof(bId), "local_bday_%04d%02d%02d_%u", year, t.tm_mon + 1, t.tm_mday, (unsigned)i);
+      reminderManager.enqueueLocalReminder(
+        bId,
+        REM_CAT_BIRTHDAY,
+        "Happy Birthday!",
+        b.text,
+        REM_PRIO_HIGH,
+        bSlot,
+        true,
+        currentEpochSec()
+      );
+    }
   }
+
   const char* occToday = todaysOccasion(t);
   todayHasOcc = (occToday != nullptr);
   if (occToday) {
@@ -2707,16 +2966,9 @@ void scheduler(unsigned long now) {
   }
 
   int hourKey = t.tm_yday * 24 + hour;
-  // Water reminder: pagal 9:30 AM - 9:30 PM, ovvoru mani 30 nimidam
-  bool waterDue = !nightNow && hour >= 9 && hour <= 21 && minute >= 30 && hourKey != lastWaterKey;
 
   if (sleeping) {
     if (sleptAtNight && !nightNow) { naturalWake(t); return; }    // kaalai 6 mani -> thaanaave ezhum
-    if (waterDue) {                                               // thoongitu irundhaalum thanni nyabagam
-      lastWaterKey = hourKey;
-      wakeSoft();
-      startWater();
-    }
     return;
   }
 
@@ -2730,15 +2982,9 @@ void scheduler(unsigned long now) {
     return;
   }
 
-  if (!nightNow && minute <= 1 && hourKey != lastHourKey) {   // mani adichaa 10 sec clock
+  if (!nightNow && t.tm_min <= 1 && hourKey != lastHourKey) {   // mani adichaa 10 sec clock
     lastHourKey = hourKey;
     openPage(PAGE_CLOCK, 10000);
-    return;
-  }
-
-  if (waterDue) {
-    lastWaterKey = hourKey;
-    startWater();
     return;
   }
 
@@ -2766,13 +3012,15 @@ void updateStatusSnapshot(unsigned long now) {
   else if (charging && !overrideActive(now)) curEmo = chargeHyper ? EXCITED : HAPPY;
   s.emotion = curEmo;
   s.page = page;
-  s.sleeping = sleeping;
+  s.sleeping = sleeping && (page != PAGE_REMINDER);
   s.nightNow = nightNow;
   s.lonelyMode = lonelyMode;
   s.charging = charging;
   s.batPct = batPct;
-  s.waterCount = waterCount;
-  s.waterGoal = WATER_GOAL;
+  s.waterCount = reminderManager.waterCount();
+  s.waterGoal = reminderManager.waterGoal();
+  s.waterInitializedToday = reminderManager.isWaterInitializedToday();
+  s.waterBootReconciled = reminderManager.isWaterBootReconciled();
   s.weatherOK = weatherOK;
   s.wxTemp = wxTemp;
   s.wxHumidity = wxHumidity;
@@ -2785,7 +3033,13 @@ void updateStatusSnapshot(unsigned long now) {
   s.shakeEnergy = shakeEnergy;
   s.todayHasOcc = todayHasOcc;
   strncpy(s.occasion, todayOccBuf, sizeof(s.occasion) - 1);
-  if (msgActive(now)) {
+  if (page == PAGE_REMINDER && reminderManager.hasActiveReminder()) {
+    const ReminderItem* curRem = reminderManager.getDisplayed();
+    if (curRem && curRem->title[0]) {
+      strncpy(s.activeMsg, curRem->title, sizeof(s.activeMsg) - 1);
+      s.activeMsg[sizeof(s.activeMsg) - 1] = '\0';
+    }
+  } else if (msgActive(now)) {
     strncpy(s.activeMsg, msgBuf, sizeof(s.activeMsg) - 1);
   }
   strncpy(s.firmwareVersion, FIRMWARE_VERSION, sizeof(s.firmwareVersion) - 1);
@@ -2866,6 +3120,16 @@ void processNetCommands(unsigned long now) {
         break;
       }
       case NET_CMD_CUSTOM_TEXT: {
+        if (reminderManager.shouldSkipDuplicateCustomText(cmd.title, cmd.text)) {
+          Serial.println("[SYNC] Skipping duplicate CUSTOM_TEXT already handled by Stage 7.4 reminder queue");
+          ack = true;
+          break;
+        }
+        if (page == PAGE_REMINDER && reminderManager.hasActiveReminder()) {
+          Serial.println("[SYNC] Preserving sticky PAGE_REMINDER against timed CUSTOM_TEXT");
+          ack = true;
+          break;
+        }
         if (sleeping && cmd.wakeIfSleeping) wakeSoft();
         if (sleeping) {
           Serial.println("[SYNC] CUSTOM_TEXT ignored while sleeping");
@@ -2873,11 +3137,12 @@ void processNetCommands(unsigned long now) {
           break;
         }
         lastInteraction = now;
-        showCustomTextPage(cmd.title, cmd.text, cmd.durationMs);
+        showCustomTextPage(cmd.title, cmd.text, cmd.durationMs, cmd.textAlign, cmd.textSize);
         ack = true;
         break;
       }
       case NET_CMD_WAKE:
+        sleepSuppressedRemId[0] = '\0';
         if (sleeping) wakeSoft();
         else lastInteraction = now;
         ack = true;
@@ -2886,13 +3151,23 @@ void processNetCommands(unsigned long now) {
         if (!sleeping) goToSleep();
         ack = true;
         break;
-      case NET_CMD_LOG_WATER:
+      case NET_CMD_LOG_WATER: {
         if (sleeping && cmd.wakeIfSleeping) wakeSoft();
-        logWater();
+        char cmdOpId[44] = "";
+        if (cmd.cmdId[0]) {
+          snprintf(cmdOpId, sizeof(cmdOpId), "cmd_%s", cmd.cmdId);
+        }
+        logWaterWithOpId(cmdOpId[0] ? cmdOpId : nullptr);
         ack = true;
         break;
+      }
       case NET_CMD_PAGE: {
         if (cmd.page < PAGE_FACE || cmd.page > PAGE_CUSTOM_TEXT) break;
+        if (page == PAGE_REMINDER && reminderManager.hasActiveReminder()) {
+          Serial.println("[SYNC] Preserving sticky PAGE_REMINDER against PAGE command");
+          ack = true;
+          break;
+        }
         if (sleeping && cmd.wakeIfSleeping) wakeSoft();
         if (sleeping) {
           Serial.println("[SYNC] PAGE ignored while sleeping");
@@ -2902,7 +3177,7 @@ void processNetCommands(unsigned long now) {
         lastInteraction = now;
         if (cmd.page == PAGE_FACE) page = PAGE_FACE;
         else if (cmd.page == PAGE_WATER) startWater();
-        else if (cmd.page == PAGE_CUSTOM_TEXT) showCustomTextPage(cmd.title, cmd.text, cmd.durationMs);
+        else if (cmd.page == PAGE_CUSTOM_TEXT) showCustomTextPage(cmd.title, cmd.text, cmd.durationMs, cmd.textAlign, cmd.textSize);
         else openPage(cmd.page, (cmd.durationMs > 0) ? cmd.durationMs : 8000UL);
         ack = true;
         break;
@@ -3117,16 +3392,27 @@ void setup() {
 
   bootAnimation();
 
-  // Stage 1 / 4.2: FreeRTOS synchronization primitives
+  // Stage 1 / 4.2 / 7.6: FreeRTOS synchronization & NVS persistent reminder restore
   statusMutex = xSemaphoreCreateMutex();
+  reminderSyncMutex = xSemaphoreCreateMutex();
   netCmdQueue = xQueueCreate(NET_CMD_QUEUE_LEN, sizeof(NetCommand));
   ackCmdQueue = xQueueCreate(NET_ACK_QUEUE_LEN, sizeof(CmdAck));
   chittiLoopTaskHandle = xTaskGetCurrentTaskHandle();
+
+  reminderManager.init(currentEpochSec());
+  waterCount = reminderManager.waterCount();
+  publishReminderSyncBridge();
 
   // Weather + backend HTTP sync work: Core 0 la (kannu animation freeze aagaadhu)
   xTaskCreatePinnedToCore(weatherTask, "weather", 16384, NULL, 1, &weatherTaskHandle, 0);
 
   unsigned long now = millis();
+  if (reminderManager.hasActiveReminder()) {
+    const ReminderItem* restored = reminderManager.getDisplayed();
+    page = PAGE_REMINDER;
+    reminderShownSinceMs = now;
+    if (restored) safeCopyStr(lastShownReminderId, sizeof(lastShownReminderId), restored->id);
+  }
   lastInteraction = now;
   lastMpu = now;
   lastFrameT = now;
@@ -3146,6 +3432,7 @@ void loop() {
   unsigned long now = millis();
 
   handleSerial(now);
+  processReminderEngine(now);
   processNetCommands(now);
 
   if (now >= nextSensor) {
@@ -3192,7 +3479,7 @@ void loop() {
     page = PAGE_TODAY;
     pageEnd = now + 3500;
   }
-  if (page != PAGE_FACE && now > pageEnd) {
+  if (page != PAGE_FACE && page != PAGE_REMINDER && now > pageEnd) {
     Page old = page;
     page = PAGE_FACE;
     if (afterPage == old) {
@@ -3202,7 +3489,7 @@ void loop() {
   }
   if (todayPageAt && now >= todayPageAt) {
     todayPageAt = 0;
-    if (page == PAGE_FACE && !(overrideEmo == ANGRY && now < overrideEnd)) openPage(PAGE_TODAY, 3500);
+    if (page == PAGE_FACE && !reminderManager.hasActiveReminder() && !(overrideEmo == ANGRY && now < overrideEnd)) openPage(PAGE_TODAY, 3500);
   }
   if (page != lastPage) {                                    // page maarumbodhu pazhaya particles azhikkum
     clearParticles();
@@ -3240,15 +3527,15 @@ void loop() {
     }
   }
 
-  // Raathiri kovam kaattina aprom seekiram thookkam
-  if (forceSleepAt && now >= forceSleepAt && !sleeping && !overrideActive(now)) {
+  // Raathiri kovam kaattina aprom seekiram thookkam (never closes sticky PAGE_REMINDER)
+  if (forceSleepAt && now >= forceSleepAt && !sleeping && !overrideActive(now) && page != PAGE_REMINDER) {
     forceSleepAt = 0;
     goToSleep();
     return;
   }
 
-  // Thookkam
-  if (!sleeping && page == PAGE_FACE && !overrideActive(now) && !msgActive(now) && !(charging && !nightNow)) {
+  // Thookkam (only from idle PAGE_FACE without active sticky reminder)
+  if (!sleeping && page == PAGE_FACE && !reminderManager.hasActiveReminder() && !overrideActive(now) && !msgActive(now) && !(charging && !nightNow)) {
     unsigned long lim = nightNow ? NIGHT_SLEEP_AFTER_MS : SLEEP_AFTER_MS;
     if (now - lastInteraction > lim) {
       goToSleep();
@@ -3270,6 +3557,17 @@ void loop() {
       nextFrame = now + 50;
     }
     lastFrameT = now;
+    return;
+  }
+
+  if (now < reminderDismissAnimEnd) {
+    if (now >= nextFrame) {
+      lastFrameT = now;
+      unsigned long animStart = reminderDismissAnimEnd - REM_DISMISS_ANIM_MS;
+      unsigned long elapsed = (now >= animStart) ? (now - animStart) : 0;
+      drawReminderDismissAnim(u8g2, elapsed, reminderDismissAnimCat, reminderDismissAnimHasNext);
+      nextFrame = now + 45;
+    }
     return;
   }
 
@@ -3377,7 +3675,17 @@ void loop() {
     }
   } else if (now >= nextFrame) {
     lastFrameT = now;
-    if (page == PAGE_CLOCK) { drawClockPage(); nextFrame = now + 200; }
+    if (page == PAGE_REMINDER) {
+      const ReminderItem* activeRem = reminderManager.getDisplayed();
+      if (activeRem) {
+        drawReminderPage(u8g2, *activeRem, now, reminderShownSinceMs);
+        nextFrame = now + ((activeRem->category == REM_CAT_WATER) ? 45 : 200);
+      } else {
+        page = PAGE_FACE;
+        nextFrame = now + 40;
+      }
+    }
+    else if (page == PAGE_CLOCK) { drawClockPage(); nextFrame = now + 200; }
     else if (page == PAGE_WEATHER) { drawWeatherPage(); nextFrame = now + 200; }
     else if (page == PAGE_TODAY) { drawTodayPage(); nextFrame = now + 200; }
     else if (page == PAGE_WATER) { drawWaterPage(now); nextFrame = now + 35; }

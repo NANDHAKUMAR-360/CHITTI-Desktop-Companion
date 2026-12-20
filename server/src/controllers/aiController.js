@@ -1,4 +1,7 @@
 const {
+  AppError,
+  isPlainObject,
+  validateOptionalString,
   validateAiChatRequest,
   validateAiSessionId,
   validateAiTranscribeRequest,
@@ -18,6 +21,7 @@ function createAiController({
   commandService,
   deviceService,
   scheduleService,
+  aiReminderHandler = null,
   config
 }) {
   async function getStatus(_req, res) {
@@ -74,12 +78,113 @@ function createAiController({
       const actionContextNote =
         `Hardware Authorization: executeActions=${effectiveExecuteActions}, dispatchEmotion=${effectiveDispatchEmotion}, wakeOverrideActive=${summary.wakeOverrideActive}`;
 
+      if (aiReminderHandler) {
+        const preOutcome = await aiReminderHandler.handleChatPreGemini({
+          deviceId: parsed.deviceId,
+          sessionId: parsed.sessionId,
+          message: parsed.message,
+          pendingIntentId: parsed.pendingIntentId
+        });
+        if (preOutcome?.handled) {
+          return res.json({
+            ok: true,
+            reply: preOutcome.reply,
+            routeCategory: 'REMINDER',
+            emotion: 'CARING',
+            moodHint: 'CARING',
+            shouldExpressEmotion: false,
+            recommendedPage: 'NONE',
+            contextSummary: summary,
+            sessionId: parsed.sessionId,
+            model: 'chitti-reminder-nlu',
+            latencyMs: 0,
+            language: {
+              detected: 'ENGLISH',
+              response: 'ENGLISH',
+              sessionPreferred: parsed.preferredLanguage
+            },
+            actionIntent: {
+              actionType: 'NONE',
+              explicitAction: false,
+              priorityTier: 0,
+              targetEmotion: null,
+              targetPage: 'NONE',
+              source: 'reminder-nlu',
+              authorized: false,
+              statusLabel: 'Reminder Assistant',
+              wakeOverrideActive: summary.wakeOverrideActive
+            },
+            physicalActionDispatched: false,
+            emotionDispatched: false,
+            commandDispatched: false,
+            emotionDecision: {
+              mappedFrom: 'CARING',
+              deduplicated: false,
+              cooldownRemainingMs: 0,
+              reason: 'Handled by reminder assistant'
+            },
+            commands: [],
+            reminderAction: preOutcome.reminderAction
+          });
+        }
+      }
+
       const aiResult = await geminiService.chat({
         message: parsed.message,
         sessionId: parsed.sessionId,
         contextBlock: `${contextBlock}\n${actionContextNote}`,
         preferredLanguage: parsed.preferredLanguage
       });
+
+      if (aiReminderHandler && aiResult.reminderIntent) {
+        const postOutcome = await aiReminderHandler.handleChatPostGemini({
+          deviceId: parsed.deviceId,
+          sessionId: parsed.sessionId,
+          aiResult
+        });
+        if (postOutcome?.handled) {
+          return res.json({
+            ok: true,
+            reply: postOutcome.reply,
+            routeCategory: 'REMINDER',
+            emotion: aiResult.emotion || 'CARING',
+            moodHint: aiResult.moodHint || 'CARING',
+            shouldExpressEmotion: false,
+            recommendedPage: 'NONE',
+            contextSummary: summary,
+            sessionId: aiResult.sessionId,
+            model: aiResult.model,
+            latencyMs: aiResult.latencyMs,
+            language: {
+              detected: aiResult.detectedLanguage,
+              response: aiResult.responseLanguage,
+              sessionPreferred: aiResult.sessionPreferredLanguage
+            },
+            actionIntent: {
+              actionType: 'NONE',
+              explicitAction: false,
+              priorityTier: 0,
+              targetEmotion: null,
+              targetPage: 'NONE',
+              source: 'gemini-reminder-intent',
+              authorized: false,
+              statusLabel: 'Reminder Assistant',
+              wakeOverrideActive: summary.wakeOverrideActive
+            },
+            physicalActionDispatched: false,
+            emotionDispatched: false,
+            commandDispatched: false,
+            emotionDecision: {
+              mappedFrom: aiResult.emotion || 'CARING',
+              deduplicated: false,
+              cooldownRemainingMs: 0,
+              reason: 'Handled by structured reminder assistant'
+            },
+            commands: [],
+            reminderAction: postOutcome.reminderAction
+          });
+        }
+      }
 
       if (proactiveService) {
         setImmediate(() => {
@@ -240,11 +345,83 @@ function createAiController({
   async function resetSession(req, res, next) {
     try {
       const sessionId = validateAiSessionId(req.params.sessionId);
+      const deviceId = validateDeviceId(req.query.deviceId, config.defaultDeviceId);
       const cleared = geminiService.clearSession(sessionId);
+      if (aiReminderHandler) {
+        aiReminderHandler.clearSession(deviceId, sessionId);
+      }
       res.json({
         ok: true,
         sessionId,
         cleared
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  async function confirmReminder(req, res, next) {
+    try {
+      if (!aiReminderHandler) {
+        throw new AppError(500, 'SERVICE_UNAVAILABLE', 'AI reminder handler is unavailable');
+      }
+      const body = req.body === undefined ? {} : req.body;
+      if (!isPlainObject(body)) {
+        throw new AppError(400, 'INVALID_BODY', 'Request body must be a JSON object');
+      }
+      const deviceId = validateDeviceId(body.deviceId, config.defaultDeviceId);
+      const sessionId = validateAiSessionId(body.sessionId);
+      const rawId = body.pendingIntentId !== undefined ? body.pendingIntentId : body.intentId;
+      const intentId = rawId !== undefined && rawId !== null
+        ? validateOptionalString(rawId, 'pendingIntentId', 100)
+        : null;
+
+      const outcome = await aiReminderHandler.confirmPendingIntent({
+        deviceId,
+        sessionId,
+        intentId,
+        throwOnError: true
+      });
+      res.json({
+        ok: true,
+        deviceId,
+        sessionId,
+        reply: outcome.reply,
+        reminderAction: outcome.reminderAction
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  async function cancelReminder(req, res, next) {
+    try {
+      if (!aiReminderHandler) {
+        throw new AppError(500, 'SERVICE_UNAVAILABLE', 'AI reminder handler is unavailable');
+      }
+      const body = req.body === undefined ? {} : req.body;
+      if (!isPlainObject(body)) {
+        throw new AppError(400, 'INVALID_BODY', 'Request body must be a JSON object');
+      }
+      const deviceId = validateDeviceId(body.deviceId, config.defaultDeviceId);
+      const sessionId = validateAiSessionId(body.sessionId);
+      const rawId = body.pendingIntentId !== undefined ? body.pendingIntentId : body.intentId;
+      const intentId = rawId !== undefined && rawId !== null
+        ? validateOptionalString(rawId, 'pendingIntentId', 100)
+        : null;
+
+      const outcome = await aiReminderHandler.cancelPendingIntent({
+        deviceId,
+        sessionId,
+        intentId,
+        throwOnError: true
+      });
+      res.json({
+        ok: true,
+        deviceId,
+        sessionId,
+        reply: outcome.reply,
+        reminderAction: outcome.reminderAction
       });
     } catch (err) {
       next(err);
@@ -308,6 +485,8 @@ function createAiController({
     getStatus,
     getContext,
     chat,
+    confirmReminder,
+    cancelReminder,
     transcribe,
     resetSession,
     getProactiveState,

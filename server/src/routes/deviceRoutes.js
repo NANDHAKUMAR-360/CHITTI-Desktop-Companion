@@ -9,6 +9,8 @@ function createDeviceRouter({ deviceController, requireDeviceAuth }) {
   router.post('/sync', deviceController.sync);
   router.get('/status', deviceController.getStatus);
   router.post('/ack', deviceController.acknowledge);
+  router.post('/reminders/dismiss', deviceController.dismissRemindersBatch);
+  router.post('/reminders/:id/dismiss', deviceController.dismissReminder);
 
   return router;
 }

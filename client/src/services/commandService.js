@@ -28,7 +28,9 @@ export async function sendDisplayTextCommand({
   title = 'CHITTI',
   text,
   durationMs = 6000,
-  wakeIfSleeping = true
+  wakeIfSleeping = true,
+  align,
+  textSize
 }) {
   return apiRequest('/api/commands/display', {
     method: 'POST',
@@ -38,7 +40,9 @@ export async function sendDisplayTextCommand({
       title,
       text,
       durationMs,
-      wakeIfSleeping
+      wakeIfSleeping,
+      ...(align ? { align } : {}),
+      ...(textSize ? { textSize } : {})
     }
   });
 }

@@ -81,7 +81,7 @@ export async function sendAiChat({
   message,
   sessionId = 'default',
   deviceId = DEFAULT_DEVICE_ID,
-  dispatchEmotion = false,
+  dispatchEmotion = true,
   executeActions = false,
   preferredLanguage = undefined,
   signal = undefined
