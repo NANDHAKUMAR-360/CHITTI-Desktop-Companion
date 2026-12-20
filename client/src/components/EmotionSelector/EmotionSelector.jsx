@@ -134,18 +134,19 @@ export default function EmotionSelector({ compact = false }) {
             <button
               key={emo.id}
               type="button"
+              aria-pressed={selected}
               onClick={() => triggerEmotion(emo.id, { durationMs: compact ? emo.defaultDuration : durationMs, priority })}
               className={`group flex flex-col items-center rounded-2xl border p-3 text-center transition active:scale-[0.98] ${
                 selected
                   ? 'chitti-glow-ring border-[#8b9dff]/60 bg-[#141f42]/90'
-                  : 'border-slate-800/90 bg-[#070c1a]/75 hover:border-[#8b9dff]/35 hover:bg-[#0d152d]/85'
+                  : 'border-slate-800/90 bg-[#070c1a]/75 hover:border-[#8b9dff]/40 hover:bg-[#0d152d]/90'
               }`}
             >
-              <div className="mb-1.5 flex h-9 items-center justify-center rounded-xl bg-[#02040a] px-2.5">
+              <div className="mb-1.5 flex h-9 items-center justify-center rounded-xl border border-slate-800/70 bg-[#02040a] px-2.5 transition group-hover:border-[#8b9dff]/30">
                 <MiniEyes emotion={emo.id} color={selected ? '#dbe4ff' : emo.accent} />
               </div>
               <span className="text-xs font-semibold text-white">{emo.label}</span>
-              {!compact && <span className="mt-0.5 text-[11px] text-slate-400">{emo.tagline}</span>}
+              {!compact && <span className="mt-0.5 line-clamp-1 text-[11px] text-slate-400">{emo.tagline}</span>}
             </button>
           );
         })}

@@ -170,6 +170,18 @@ export default function Calendar() {
     loadScheduleData();
   }, [loadScheduleData]);
 
+  useEffect(() => {
+    if (!showEventModal && !showReminderModal) return undefined;
+    function onKeyDown(e) {
+      if (e.key === 'Escape') {
+        setShowEventModal(false);
+        setShowReminderModal(false);
+      }
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [showEventModal, showReminderModal]);
+
   // Build 42-cell month grid
   const calendarCells = useMemo(() => {
     const firstWeekday = new Date(Date.UTC(viewYear, viewMonth - 1, 1)).getUTCDay();
@@ -527,33 +539,35 @@ export default function Calendar() {
             </div>
 
             {/* Weekday Header */}
-            <div className="mb-1.5 grid grid-cols-7 text-center text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+            <div className="mb-1.5 grid grid-cols-7 text-center text-[10px] font-semibold uppercase tracking-wider text-slate-500 sm:text-[11px]">
               {WEEKDAYS.map((w) => (
                 <div key={w} className="py-1">{w}</div>
               ))}
             </div>
 
             {/* Days Grid */}
-            <div className="grid grid-cols-7 gap-1.5">
+            <div className="grid grid-cols-7 gap-1 sm:gap-1.5">
               {calendarCells.map((cell) => {
                 if (cell.empty) {
-                  return <div key={cell.key} className="h-16 rounded-xl bg-[#050811]/40 sm:h-20" />;
+                  return <div key={cell.key} className="h-14 rounded-xl bg-[#050811]/40 sm:h-20" />;
                 }
                 const hasItems = cell.fwOcc.length > 0 || cell.dayEvents.length > 0;
                 return (
                   <button
                     key={cell.dateStr}
                     type="button"
+                    aria-label={`Select date ${cell.dateStr}`}
+                    aria-pressed={cell.isSelected}
                     onClick={() => setSelectedDate(cell.dateStr)}
-                    className={`flex h-16 flex-col items-start justify-between rounded-xl border p-1.5 text-left transition sm:h-20 sm:p-2 ${
+                    className={`flex h-14 flex-col items-center justify-between rounded-xl border p-1 text-left transition sm:h-20 sm:items-start sm:p-2 ${
                       cell.isSelected
                         ? 'chitti-glow-ring border-[#8b9dff] bg-[#141f42]'
                         : cell.isToday
                           ? 'border-emerald-400/50 bg-emerald-500/10'
-                          : 'border-slate-800/80 bg-[#070c1a]/75 hover:border-[#8b9dff]/35'
+                          : 'border-slate-800/80 bg-[#070c1a]/75 hover:border-[#8b9dff]/35 hover:bg-[#0d152d]/80'
                     }`}
                   >
-                    <span className={`text-xs font-semibold ${cell.isToday ? 'text-emerald-300' : 'text-white'}`}>
+                    <span className={`tabular-nums text-xs font-semibold ${cell.isToday ? 'text-emerald-300' : 'text-white'}`}>
                       {cell.day}
                     </span>
 
@@ -577,7 +591,7 @@ export default function Calendar() {
                             </div>
                           ))}
                         </div>
-                        <div className="flex gap-1">
+                        <div className="flex justify-center gap-1 sm:justify-start">
                           {cell.dayEvents.length > 0 && <span className="h-1.5 w-1.5 rounded-full bg-[#8b9dff]" />}
                           {cell.fwOcc.length > 0 && <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />}
                         </div>
@@ -607,9 +621,16 @@ export default function Calendar() {
                 </button>
               </div>
 
-              {selectedDayDetails.fwOcc.length === 0 && selectedDayDetails.dayEvents.length === 0 ? (
-                <div className="rounded-2xl border border-slate-800 bg-[#060a15] p-3.5 text-xs text-slate-400">
-                  No events or firmware occasions on this date.
+              {loading && events.length === 0 ? (
+                <div className="space-y-2">
+                  <div className="h-14 animate-pulse rounded-2xl bg-slate-800/70" />
+                  <div className="h-14 animate-pulse rounded-2xl bg-slate-800/50" />
+                </div>
+              ) : selectedDayDetails.fwOcc.length === 0 && selectedDayDetails.dayEvents.length === 0 ? (
+                <div className="rounded-2xl border border-slate-800 bg-[#060a15] p-4 text-center text-xs text-slate-400">
+                  {!canUseBackend
+                    ? 'Unlock the dashboard above to load saved events for this date.'
+                    : 'No events or firmware occasions on this date.'}
                 </div>
               ) : (
                 <div className="space-y-2">
@@ -621,28 +642,30 @@ export default function Calendar() {
                   ))}
 
                   {selectedDayDetails.dayEvents.map((ev) => (
-                    <div key={ev.id} className="rounded-2xl border border-slate-800 bg-[#060a15] p-3 text-xs">
+                    <div key={ev.id} className="rounded-2xl border border-slate-800 bg-[#060a15] p-3 text-xs transition hover:border-slate-700">
                       <div className="flex items-start justify-between gap-2">
-                        <div>
+                        <div className="min-w-0">
                           <div className="font-semibold text-white">{ev.title}</div>
                           <div className="mt-0.5 text-[11px] text-slate-400">
                             {ev.time} • {ev.type}{ev.personName ? ` • ${ev.personName}` : ''}
                           </div>
                         </div>
-                        <div className="flex gap-1">
+                        <div className="flex shrink-0 gap-1">
                           <button
                             type="button"
+                            aria-label={`Edit ${ev.title}`}
                             onClick={() => openEditEventModal(ev)}
-                            className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
+                            className="rounded-lg p-1 text-slate-400 transition hover:bg-slate-800 hover:text-white"
                           >
-                            <Edit3 className="h-3.5 w-3.5" />
+                            <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
                           </button>
                           <button
                             type="button"
+                            aria-label={`Delete ${ev.title}`}
                             onClick={() => handleDeleteEvent(ev)}
-                            className="rounded-lg p-1 text-slate-400 hover:bg-rose-500/15 hover:text-rose-300"
+                            className="rounded-lg p-1 text-slate-400 transition hover:bg-rose-500/15 hover:text-rose-300"
                           >
-                            <Trash2 className="h-3.5 w-3.5" />
+                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                           </button>
                         </div>
                       </div>
@@ -660,13 +683,14 @@ export default function Calendar() {
             <section className="chitti-glass rounded-3xl p-4 sm:p-5">
               <div className="mb-3 flex items-center justify-between">
                 <h3 className="text-sm font-semibold text-white">Upcoming &amp; Search</h3>
-                {loading && <span className="text-[11px] text-[#8b9dff]">Loading...</span>}
+                {loading && <span className="text-[11px] text-[#8b9dff]">Syncing...</span>}
               </div>
 
               <div className="relative mb-3">
-                <Search className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-slate-500" />
+                <Search className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
                 <input
                   type="text"
+                  aria-label="Search calendar events"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder="Search events, person, type..."
@@ -674,10 +698,17 @@ export default function Calendar() {
                 />
               </div>
 
-              {filteredUpcomingEvents.length === 0 ? (
-                <div className="text-xs text-slate-500">No matching backend events.</div>
+              {loading && events.length === 0 ? (
+                <div className="space-y-2">
+                  <div className="h-11 animate-pulse rounded-xl bg-slate-800/70" />
+                  <div className="h-11 animate-pulse rounded-xl bg-slate-800/50" />
+                </div>
+              ) : filteredUpcomingEvents.length === 0 ? (
+                <div className="rounded-xl border border-slate-800/70 bg-[#060a15] p-3 text-center text-xs text-slate-400">
+                  No matching backend events.
+                </div>
               ) : (
-                <div className="max-h-60 space-y-2 overflow-y-auto pr-1">
+                <div className="chitti-scroll max-h-60 space-y-2 overflow-y-auto pr-1">
                   {filteredUpcomingEvents.map((ev) => (
                     <button
                       key={ev.id}
@@ -690,13 +721,13 @@ export default function Calendar() {
                           setViewMonth(mo);
                         }
                       }}
-                      className="flex w-full items-center justify-between rounded-xl border border-slate-800/80 bg-[#060a15] px-3 py-2 text-left text-xs hover:border-[#8b9dff]/40"
+                      className="flex w-full items-center justify-between rounded-xl border border-slate-800/80 bg-[#060a15] px-3 py-2 text-left text-xs transition hover:border-[#8b9dff]/40 hover:bg-[#0b1224]"
                     >
                       <div className="min-w-0">
                         <div className="truncate font-semibold text-white">{ev.title}</div>
-                        <div className="text-[11px] text-slate-400">{ev.date} • {ev.time}</div>
+                        <div className="tabular-nums text-[11px] text-slate-400">{ev.date} • {ev.time}</div>
                       </div>
-                      <span className="ml-2 shrink-0 text-[10px] text-[#a8b6ff]">{ev.type}</span>
+                      <span className="ml-2 shrink-0 text-[10px] font-medium text-[#a8b6ff]">{ev.type}</span>
                     </button>
                   ))}
                 </div>
@@ -719,22 +750,29 @@ export default function Calendar() {
               type="button"
               onClick={openNewReminderModal}
               disabled={!canUseBackend}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-[#5e72eb] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#6f82f5] disabled:opacity-45"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#5e72eb] px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-[#6f82f5] disabled:opacity-45"
             >
-              <Plus className="h-3.5 w-3.5" /> Add Reminder
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" /> Add Reminder
             </button>
           </div>
 
-          {reminders.length === 0 ? (
+          {loading && reminders.length === 0 ? (
+            <div className="space-y-2.5">
+              <div className="h-20 animate-pulse rounded-2xl bg-slate-800/70" />
+              <div className="h-20 animate-pulse rounded-2xl bg-slate-800/50" />
+            </div>
+          ) : reminders.length === 0 ? (
             <div className="rounded-2xl border border-slate-800 bg-[#060a15] p-6 text-center text-xs text-slate-400">
-              No custom reminders configured yet. Click &quot;Add Reminder&quot; to schedule one in Asia/Kolkata.
+              {!canUseBackend
+                ? 'Unlock the dashboard above to load and manage reminders.'
+                : 'No custom reminders configured yet. Click "Add Reminder" to schedule one in Asia/Kolkata.'}
             </div>
           ) : (
             <div className="space-y-2.5">
               {reminders.map((rem) => (
                 <div
                   key={rem.id}
-                  className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-800 bg-[#060a15] p-3.5 text-xs"
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-800 bg-[#060a15] p-3.5 text-xs transition hover:border-slate-700"
                 >
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
@@ -745,9 +783,9 @@ export default function Calendar() {
                       <SyncStatusPill status={rem.syncStatus} />
                     </div>
                     <p className="mt-1 text-slate-300">{rem.message}</p>
-                    <div className="mt-1 flex flex-wrap gap-3 text-[11px] text-slate-400">
+                    <div className="mt-1 flex flex-wrap gap-3 tabular-nums text-[11px] text-slate-400">
                       <span className="inline-flex items-center gap-1">
-                        <Clock className="h-3 w-3" /> Start: {rem.startDate} {rem.startTime} ({rem.timezone})
+                        <Clock className="h-3 w-3" aria-hidden="true" /> Start: {rem.startDate} {rem.startTime} ({rem.timezone})
                       </span>
                       <span>
                         Next run: {rem.nextRunAt ? new Date(rem.nextRunAt).toLocaleString() : 'Completed / Disabled'}
@@ -759,28 +797,33 @@ export default function Calendar() {
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
+                      role="switch"
+                      aria-checked={Boolean(rem.enabled)}
+                      aria-label={`Toggle reminder ${rem.title}`}
                       onClick={() => handleToggleReminder(rem)}
-                      className={`rounded-full border px-3 py-1 text-[11px] font-semibold ${
+                      className={`rounded-full border px-3 py-1 text-[11px] font-semibold transition ${
                         rem.enabled
                           ? 'border-emerald-400/45 bg-emerald-500/15 text-emerald-300'
-                          : 'border-slate-700 bg-slate-900 text-slate-400'
+                          : 'border-slate-700 bg-slate-900 text-slate-400 hover:text-white'
                       }`}
                     >
                       {rem.enabled ? 'ON' : 'OFF'}
                     </button>
                     <button
                       type="button"
+                      aria-label={`Edit reminder ${rem.title}`}
                       onClick={() => openEditReminderModal(rem)}
-                      className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white"
+                      className="rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-800 hover:text-white"
                     >
-                      <Edit3 className="h-4 w-4" />
+                      <Edit3 className="h-4 w-4" aria-hidden="true" />
                     </button>
                     <button
                       type="button"
+                      aria-label={`Delete reminder ${rem.title}`}
                       onClick={() => handleDeleteReminder(rem)}
-                      className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-500/15 hover:text-rose-300"
+                      className="rounded-lg p-1.5 text-slate-400 transition hover:bg-rose-500/15 hover:text-rose-300"
                     >
-                      <Trash2 className="h-4 w-4" />
+                      <Trash2 className="h-4 w-4" aria-hidden="true" />
                     </button>
                   </div>
                 </div>
@@ -824,14 +867,29 @@ export default function Calendar() {
 
       {/* Event Create / Edit Modal */}
       {showEventModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-3 backdrop-blur-sm sm:p-4">
-          <form onSubmit={handleSaveEvent} className="chitti-glass max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-3xl p-4 sm:p-5">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="event-modal-title"
+          onClick={() => setShowEventModal(false)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-3 backdrop-blur-sm sm:p-4"
+        >
+          <form
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={handleSaveEvent}
+            className="chitti-glass chitti-scroll animate-chitti-fade-up max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-3xl p-4 sm:p-5"
+          >
             <div className="mb-4 flex items-center justify-between">
-              <h4 className="text-sm font-bold text-white">
+              <h4 id="event-modal-title" className="text-sm font-bold text-white">
                 {editingEvent ? 'Edit Calendar Event' : 'Create Calendar Event'}
               </h4>
-              <button type="button" onClick={() => setShowEventModal(false)} className="text-slate-400 hover:text-white">
-                <X className="h-4 w-4" />
+              <button
+                type="button"
+                aria-label="Close event modal"
+                onClick={() => setShowEventModal(false)}
+                className="rounded-lg p-1 text-slate-400 transition hover:bg-slate-800 hover:text-white"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
               </button>
             </div>
 
@@ -962,14 +1020,29 @@ export default function Calendar() {
 
       {/* Reminder Create / Edit Modal */}
       {showReminderModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-3 backdrop-blur-sm sm:p-4">
-          <form onSubmit={handleSaveReminder} className="chitti-glass max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-3xl p-4 sm:p-5">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="reminder-modal-title"
+          onClick={() => setShowReminderModal(false)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-3 backdrop-blur-sm sm:p-4"
+        >
+          <form
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={handleSaveReminder}
+            className="chitti-glass chitti-scroll animate-chitti-fade-up max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-3xl p-4 sm:p-5"
+          >
             <div className="mb-4 flex items-center justify-between">
-              <h4 className="text-sm font-bold text-white">
+              <h4 id="reminder-modal-title" className="text-sm font-bold text-white">
                 {editingReminder ? 'Edit Reminder' : 'New Recurring / Custom Reminder'}
               </h4>
-              <button type="button" onClick={() => setShowReminderModal(false)} className="text-slate-400 hover:text-white">
-                <X className="h-4 w-4" />
+              <button
+                type="button"
+                aria-label="Close reminder modal"
+                onClick={() => setShowReminderModal(false)}
+                className="rounded-lg p-1 text-slate-400 transition hover:bg-slate-800 hover:text-white"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
               </button>
             </div>
 

@@ -6,7 +6,7 @@ function ToggleRow({ title, description, state, onToggle, badge }) {
   const isOn = state === 'ON';
 
   return (
-    <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-800/85 bg-[#060a15] p-3.5">
+    <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-800/85 bg-[#060a15] p-3.5 transition hover:border-slate-700/90">
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-xs font-semibold text-white sm:text-sm">{title}</span>
@@ -16,23 +16,42 @@ function ToggleRow({ title, description, state, onToggle, badge }) {
             </span>
           )}
         </div>
-        <p className="mt-0.5 text-[11px] text-slate-400">{description}</p>
+        <p className="mt-0.5 text-[11px] leading-relaxed text-slate-400">{description}</p>
       </div>
 
-      <button
-        type="button"
-        disabled={!isAvailable}
-        onClick={onToggle}
-        className={`shrink-0 rounded-full border px-3 py-1 text-[11px] font-semibold transition ${
-          state === 'ON'
-            ? 'border-emerald-400/45 bg-emerald-500/15 text-emerald-300'
-            : state === 'OFF'
-              ? 'border-slate-700 bg-slate-900 text-slate-300 hover:border-[#8b9dff]/40'
-              : 'cursor-not-allowed border-amber-500/30 bg-amber-500/10 text-amber-300'
-        }`}
-      >
-        {isOn ? 'ON' : state}
-      </button>
+      {isAvailable ? (
+        <button
+          type="button"
+          role="switch"
+          aria-checked={isOn}
+          aria-label={title}
+          onClick={onToggle}
+          className={`inline-flex shrink-0 items-center gap-2 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition ${
+            isOn
+              ? 'border-emerald-400/45 bg-emerald-500/15 text-emerald-300'
+              : 'border-slate-700 bg-slate-900 text-slate-400 hover:border-[#8b9dff]/40 hover:text-slate-200'
+          }`}
+        >
+          <span
+            aria-hidden="true"
+            className={`relative inline-flex h-4 w-7 items-center rounded-full transition-colors ${
+              isOn ? 'bg-emerald-500/75' : 'bg-slate-700'
+            }`}
+          >
+            <span
+              className={`inline-block h-3 w-3 transform rounded-full bg-white shadow transition-transform ${
+                isOn ? 'translate-x-3.5' : 'translate-x-0.5'
+              }`}
+            />
+          </span>
+          <span>{isOn ? 'ON' : 'OFF'}</span>
+        </button>
+      ) : (
+        <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-[10px] font-semibold text-amber-300">
+          <Lock className="h-3 w-3" aria-hidden="true" />
+          <span>{state}</span>
+        </span>
+      )}
     </div>
   );
 }
