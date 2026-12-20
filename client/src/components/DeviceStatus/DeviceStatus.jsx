@@ -53,15 +53,19 @@ export default function DeviceStatus() {
       <div className="chitti-glass rounded-2xl p-3.5 transition hover:border-[#8b9dff]/25">
         <div className="flex items-center justify-between text-xs text-slate-400">
           <span>Hydration / Uptime</span>
-          {confirmedStatus ? <Droplets className="h-4 w-4 text-sky-400" /> : <Activity className="h-4 w-4 text-slate-500" />}
+          {deviceOnline && confirmedStatus ? <Droplets className="h-4 w-4 text-sky-400" /> : <Activity className="h-4 w-4 text-slate-500" />}
         </div>
         <div className="mt-1.5 text-sm font-semibold text-white">
-          {confirmedStatus
+          {deviceOnline && confirmedStatus
             ? `${confirmedStatus.waterCount ?? 0} / ${confirmedStatus.waterGoal ?? 8} glasses`
             : 'N/A (Offline)'}
         </div>
         <div className="mt-0.5 text-[11px] text-slate-400">
-          {confirmedStatus?.uptimeSec !== undefined ? `Up ${confirmedStatus.uptimeSec}s` : 'Awaiting telemetry'}
+          {deviceOnline && confirmedStatus?.uptimeSec !== undefined
+            ? `Up ${confirmedStatus.uptimeSec}s`
+            : confirmedStatus
+              ? `Last: ${confirmedStatus.waterCount ?? 0}/${confirmedStatus.waterGoal ?? 8} • Offline`
+              : 'Awaiting telemetry'}
         </div>
       </div>
     </div>

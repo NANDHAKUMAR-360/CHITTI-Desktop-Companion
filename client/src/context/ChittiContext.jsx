@@ -247,6 +247,8 @@ export function ChittiProvider({ children }) {
 
           // Never overwrite optimistic UI while a user command is in flight or newer click arrived
           if (dash.device?.online && dash.device?.status) {
+            const devStatus = dash.device.status;
+            const customMsg = devStatus.page === 'CUSTOM_TEXT' ? (devStatus.activeMsg || '') : '';
             setPreviewState((prev) => {
               if (reqSeq !== actionSeqRef.current) return prev;
               if (syncPhaseRef.current === 'sending' || syncPhaseRef.current === 'pending' || syncPhaseRef.current === 'delivered') {
@@ -254,12 +256,47 @@ export function ChittiProvider({ children }) {
               }
               return {
                 ...prev,
-                emotion: dash.device.status.emotion || prev.emotion,
-                page: dash.device.status.page || prev.page,
-                sleeping: Boolean(dash.device.status.sleeping),
-                caption: dash.device.status.activeMsg || ''
+                emotion: devStatus.emotion || prev.emotion,
+                page: devStatus.page || prev.page,
+                sleeping: Boolean(devStatus.sleeping),
+                caption: devStatus.activeMsg || '',
+                ...(devStatus.page === 'CUSTOM_TEXT' && customMsg
+                  ? { customText: customMsg }
+                  : {})
               };
             });
+
+            // Reconcile offline-queued / in-flight sync tracker when a subsequent poll observes ACK
+            const latestCmdId = latestCommandIdRef.current;
+            if (
+              latestCmdId &&
+              Array.isArray(dash.recentCommands) &&
+              (syncPhaseRef.current === 'offline_queued' || syncPhaseRef.current === 'pending' || syncPhaseRef.current === 'delivered')
+            ) {
+              const ackedCmd = dash.recentCommands.find(
+                (c) => c.id === latestCmdId && c.status === 'ACKNOWLEDGED'
+              );
+              if (ackedCmd) {
+                setSyncTracker((prev) => (
+                  prev.commandId === latestCmdId && prev.phase !== 'acknowledged'
+                    ? {
+                        ...prev,
+                        phase: 'acknowledged',
+                        label: `${ackedCmd.type} confirmed on OLED`,
+                        updatedAt: new Date().toISOString(),
+                        error: null
+                      }
+                    : prev
+                ));
+              }
+            }
+          } else if (syncPhaseRef.current === 'acknowledged') {
+            setSyncTracker((prev) => ({
+              ...prev,
+              phase: 'idle',
+              label: 'Device offline',
+              updatedAt: new Date().toISOString()
+            }));
           }
           return {
             ok: true,
@@ -454,7 +491,7 @@ export function ChittiProvider({ children }) {
       inFlight = true;
       attempts += 1;
       try {
-        const res = await fetchCommandById(command.id, DEFAULT_DEVICE_ID);
+        const res = await fetchCommandById(command.id, DEFAULT_DEVICE_ID, { refresh: true });
         if (seq !== actionSeqRef.current || latestCommandIdRef.current !== command.id) {
           clearInterval(trackedCmdTimer.current);
           trackedCmdTimer.current = null;
@@ -603,6 +640,7 @@ export function ChittiProvider({ children }) {
     pushTextHistory(title || 'CHITTI', text);
     return dispatchCommand({
       label: 'Custom OLED Text',
+      dedupeKey: `CUSTOM_TEXT:${title || 'CHITTI'}:${text}`,
       nextPreview: {
         page: 'CUSTOM_TEXT',
         sleeping: false,
@@ -616,6 +654,7 @@ export function ChittiProvider({ children }) {
   const triggerWake = useCallback(() => {
     return dispatchCommand({
       label: 'Wake CHITTI',
+      dedupeKey: 'WAKE',
       nextPreview: { sleeping: false, page: 'FACE', emotion: 'NEUTRAL', caption: '' },
       executor: () => sendWakeCommand(DEFAULT_DEVICE_ID)
     });
@@ -624,6 +663,7 @@ export function ChittiProvider({ children }) {
   const triggerSleep = useCallback(() => {
     return dispatchCommand({
       label: 'Sleep Mode',
+      dedupeKey: 'SLEEP',
       nextPreview: { sleeping: true, page: 'FACE', emotion: 'SLEEPY', caption: '' },
       executor: () => sendSleepCommand(DEFAULT_DEVICE_ID)
     });
@@ -632,6 +672,7 @@ export function ChittiProvider({ children }) {
   const triggerPage = useCallback((page, payload = {}) => {
     return dispatchCommand({
       label: `Page: ${page}`,
+      dedupeKey: `PAGE:${page}`,
       nextPreview: {
         page,
         sleeping: false,
@@ -644,6 +685,7 @@ export function ChittiProvider({ children }) {
   const triggerWaterLog = useCallback(() => {
     return dispatchCommand({
       label: 'Log Water +1',
+      dedupeKey: 'LOG_WATER',
       nextPreview: { page: 'WATERLOG', sleeping: false },
       executor: () => sendGenericCommand({ type: 'LOG_WATER', payload: { wakeIfSleeping: true } })
     });
@@ -652,6 +694,7 @@ export function ChittiProvider({ children }) {
   const triggerWeatherRefresh = useCallback(() => {
     return dispatchCommand({
       label: 'Weather Refresh',
+      dedupeKey: 'WEATHER_REFRESH',
       nextPreview: null,
       executor: () => sendGenericCommand({ type: 'WEATHER_REFRESH', payload: {} })
     });
