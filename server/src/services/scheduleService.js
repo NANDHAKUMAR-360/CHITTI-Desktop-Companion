@@ -68,6 +68,21 @@ function addDaysToDateStr(dateStr, days) {
   return `${yy}-${mm}-${dd}`;
 }
 
+function doesCalendarEventMatchDate(ev, dateStr) {
+  if (!ev || !ev.date || !dateStr) return false;
+  if (ev.date === dateStr) return true;
+  if (dateStr < ev.date) return false;
+  if (ev.repeat === 'DAILY') return true;
+  if (ev.repeat === 'YEARLY') return ev.date.slice(5) === dateStr.slice(5);
+  if (ev.repeat === 'WEEKLY') {
+    const [y1, m1, d1] = ev.date.split('-').map(Number);
+    const [y2, m2, d2] = dateStr.split('-').map(Number);
+    if (!Number.isFinite(y1) || !Number.isFinite(y2)) return false;
+    return new Date(Date.UTC(y1, m1 - 1, d1)).getUTCDay() === new Date(Date.UTC(y2, m2 - 1, d2)).getUTCDay();
+  }
+  return false;
+}
+
 function computeNextRunEpochMs(reminder, afterEpochMs, { allowCurrentMinute = false } = {}) {
   if (!reminder.enabled) return null;
 
@@ -81,11 +96,16 @@ function computeNextRunEpochMs(reminder, afterEpochMs, { allowCurrentMinute = fa
   let nextEpoch = null;
 
   switch (reminder.type) {
-    case 'ONE_TIME':
-      if ((reminder.triggerCount || 0) === 0 && startEpoch > threshold) {
+    case 'ONE_TIME': {
+      const startSlotKey = getZonedParts(new Date(startEpoch), tz).slotKey;
+      const sameSlotAlreadyFired = reminder.lastSlotKey
+        ? reminder.lastSlotKey === startSlotKey
+        : (reminder.triggerCount || 0) > 0;
+      if (!sameSlotAlreadyFired && startEpoch > threshold) {
         nextEpoch = startEpoch;
       }
       break;
+    }
 
     case 'HOURLY':
     case 'CUSTOM': {
@@ -237,7 +257,10 @@ function createScheduleService({ storage, commandService, deviceService, config,
     }
     if (filters.month) {
       const mStr = String(filters.month).padStart(2, '0');
+      const targetYear = filters.year ? Number.parseInt(filters.year, 10) : null;
+      const endOfTargetMonth = Number.isFinite(targetYear) ? `${targetYear}-${mStr}-31` : null;
       filtered = filtered.filter((e) => {
+        if (endOfTargetMonth && e.date > endOfTargetMonth) return false;
         const [, em] = e.date.split('-');
         return em === mStr || e.repeat === 'DAILY' || e.repeat === 'WEEKLY';
       });
@@ -297,8 +320,8 @@ function createScheduleService({ storage, commandService, deviceService, config,
       return { nextList: list, result: event };
     });
 
+    let createdReminder = null;
     if (input.reminderEnabled) {
-      let createdReminder = null;
       try {
         const sched = computeEventReminderSchedule(input);
         createdReminder = await createReminder({
@@ -340,7 +363,7 @@ function createScheduleService({ storage, commandService, deviceService, config,
         });
       } catch (err) {
         if (createdReminder?.id) {
-          await deleteReminder(input.deviceId, createdReminder.id).catch((cleanupErr) => {
+          await deleteReminder(input.deviceId, createdReminder.id, { detachEvent: false }).catch((cleanupErr) => {
             logger.warn('Failed to roll back linked reminder after event creation error', {
               eventId: id,
               reminderId: createdReminder.id,
@@ -365,7 +388,7 @@ function createScheduleService({ storage, commandService, deviceService, config,
 
     logger.info('Calendar event created', { eventId: id, deviceId: input.deviceId, date: event.date });
     const deviceView = await deviceService.getDeviceStatus(input.deviceId);
-    return decorateEvent(event, deviceView.online);
+    return decorateEvent(event, deviceView, createdReminder ? [createdReminder] : []);
   }
 
   async function updateEvent(deviceId, eventId, patch) {
@@ -383,6 +406,7 @@ function createScheduleService({ storage, commandService, deviceService, config,
       updatedAt: new Date().toISOString()
     };
 
+    let createdNewReminder = null;
     if (merged.reminderEnabled) {
       const sched = computeEventReminderSchedule(merged);
       if (merged.linkedReminderId) {
@@ -393,14 +417,19 @@ function createScheduleService({ storage, commandService, deviceService, config,
             type: mapEventRepeatToReminderType(merged),
             startDate: sched.startDate,
             startTime: sched.startTime,
+            timezone: sched.timezone,
             enabled: true
           });
-        } catch {
-          merged.linkedReminderId = null;
+        } catch (err) {
+          if (err?.code === 'REMINDER_NOT_FOUND') {
+            merged.linkedReminderId = null;
+          } else {
+            throw err;
+          }
         }
       }
       if (!merged.linkedReminderId) {
-        const rem = await createReminder({
+        createdNewReminder = await createReminder({
           deviceId,
           title: merged.title,
           message: merged.personName ? `${merged.title} (${merged.personName})` : merged.title,
@@ -414,20 +443,40 @@ function createScheduleService({ storage, commandService, deviceService, config,
           timezone: sched.timezone,
           sourceEventId: merged.id
         });
-        merged.linkedReminderId = rem.id;
+        merged.linkedReminderId = createdNewReminder.id;
       }
     } else if (merged.linkedReminderId) {
-      await deleteReminder(deviceId, merged.linkedReminderId).catch(() => {});
+      try {
+        await deleteReminder(deviceId, merged.linkedReminderId, { detachEvent: false });
+      } catch (err) {
+        if (err?.code !== 'REMINDER_NOT_FOUND') {
+          throw err;
+        }
+      }
       merged.linkedReminderId = null;
     }
 
-    await storage.mutateEvents(deviceId, (list) => {
-      const nextList = list.map((e) => (e.id === eventId ? merged : e));
-      return { nextList, result: merged };
-    });
+    try {
+      await storage.mutateEvents(deviceId, (list) => {
+        const nextList = list.map((e) => (e.id === eventId ? merged : e));
+        return { nextList, result: merged };
+      });
+    } catch (err) {
+      if (createdNewReminder?.id) {
+        await deleteReminder(deviceId, createdNewReminder.id, { detachEvent: false }).catch((cleanupErr) => {
+          logger.warn('Failed to roll back new linked reminder after updateEvent failure', {
+            eventId,
+            reminderId: createdNewReminder.id,
+            deviceId,
+            error: cleanupErr.message
+          });
+        });
+      }
+      throw err;
+    }
 
     const deviceView = await deviceService.getDeviceStatus(deviceId);
-    return decorateEvent(merged, deviceView.online);
+    return decorateEvent(merged, deviceView, createdNewReminder ? [createdNewReminder] : null);
   }
 
   async function deleteEvent(deviceId, eventId) {
@@ -442,7 +491,19 @@ function createScheduleService({ storage, commandService, deviceService, config,
     }
 
     if (removed.linkedReminderId) {
-      await deleteReminder(deviceId, removed.linkedReminderId).catch(() => {});
+      try {
+        await deleteReminder(deviceId, removed.linkedReminderId, { detachEvent: false });
+      } catch (err) {
+        if (err?.code !== 'REMINDER_NOT_FOUND') {
+          logger.warn('Failed to delete linked reminder during deleteEvent', {
+            eventId,
+            reminderId: removed.linkedReminderId,
+            deviceId,
+            error: err.message
+          });
+          throw err;
+        }
+      }
     }
 
     logger.info('Calendar event deleted', { eventId, deviceId });
@@ -533,7 +594,7 @@ function createScheduleService({ storage, commandService, deviceService, config,
     return decorateReminder(updated);
   }
 
-  async function deleteReminder(deviceId, reminderId) {
+  async function deleteReminder(deviceId, reminderId, { detachEvent = true } = {}) {
     const removed = await storage.mutateReminders(deviceId, (list) => {
       const target = list.find((r) => r.id === reminderId) || null;
       const nextList = list.filter((r) => r.id !== reminderId);
@@ -542,6 +603,33 @@ function createScheduleService({ storage, commandService, deviceService, config,
 
     if (!removed) {
       throw new AppError(404, 'REMINDER_NOT_FOUND', `Reminder not found: ${reminderId}`);
+    }
+
+    if (detachEvent) {
+      const detachedAt = new Date().toISOString();
+      await storage.mutateEvents(deviceId, (list) => {
+        let changed = false;
+        const nextList = list.map((ev) => {
+          if (ev.id === removed.sourceEventId || ev.linkedReminderId === reminderId) {
+            changed = true;
+            return {
+              ...ev,
+              linkedReminderId: null,
+              reminderEnabled: false,
+              updatedAt: detachedAt
+            };
+          }
+          return ev;
+        });
+        return { nextList: changed ? nextList : list, result: null };
+      }).catch((err) => {
+        logger.warn('Failed to detach deleted reminder from parent calendar event', {
+          reminderId,
+          sourceEventId: removed.sourceEventId || null,
+          deviceId,
+          error: err.message
+        });
+      });
     }
 
     logger.info('Reminder deleted', { reminderId, deviceId });
@@ -556,81 +644,127 @@ function createScheduleService({ storage, commandService, deviceService, config,
     try {
       const deviceIds = await storage.listReminderDeviceIds();
       for (const deviceId of deviceIds) {
-        const dueReminders = await storage.mutateReminders(deviceId, (list) => {
-          const fired = [];
-          const nextList = list.map((rem) => {
-            if (!rem.enabled || !rem.nextRunAt) return rem;
-            const dueEpoch = Date.parse(rem.nextRunAt);
-            if (!Number.isFinite(dueEpoch) || nowMs < dueEpoch) return rem;
+        try {
+          const dueEntries = await storage.mutateReminders(deviceId, (list) => {
+            const fired = [];
+            const nextList = list.map((rem) => {
+              if (!rem.enabled || !rem.nextRunAt) return rem;
+              const dueEpoch = Date.parse(rem.nextRunAt);
+              if (!Number.isFinite(dueEpoch) || nowMs < dueEpoch) return rem;
 
-            const tz = rem.timezone || config.defaultTimezone || 'Asia/Kolkata';
-            const slotKey = getZonedParts(new Date(dueEpoch), tz).slotKey;
-            if (rem.lastSlotKey === slotKey) {
-              // Already triggered for this exact slot (restart duplicate guard)
-              const recEpoch = computeNextRunEpochMs(rem, dueEpoch + 1000, { allowCurrentMinute: false });
-              return {
+              const tz = rem.timezone || config.defaultTimezone || 'Asia/Kolkata';
+              const slotKey = getZonedParts(new Date(dueEpoch), tz).slotKey;
+              if (rem.lastSlotKey === slotKey) {
+                // Already triggered for this exact slot (restart duplicate guard)
+                const recEpoch = computeNextRunEpochMs(rem, dueEpoch + 1000, { allowCurrentMinute: false });
+                return {
+                  ...rem,
+                  nextRunAt: recEpoch !== null ? new Date(recEpoch).toISOString() : null,
+                  enabled: rem.type === 'ONE_TIME' ? false : (recEpoch !== null ? rem.enabled : false)
+                };
+              }
+
+              const prevSnapshot = structuredClone(rem);
+              const incremented = {
                 ...rem,
-                nextRunAt: recEpoch !== null ? new Date(recEpoch).toISOString() : null,
-                enabled: rem.type === 'ONE_TIME' ? false : (recEpoch !== null ? rem.enabled : false)
+                triggerCount: (rem.triggerCount || 0) + 1,
+                lastTriggeredAt: new Date(nowMs).toISOString(),
+                lastSlotKey: slotKey,
+                updatedAt: new Date(nowMs).toISOString()
               };
-            }
 
-            const incremented = {
-              ...rem,
-              triggerCount: (rem.triggerCount || 0) + 1,
-              lastTriggeredAt: new Date(nowMs).toISOString(),
-              lastSlotKey: slotKey,
-              updatedAt: new Date(nowMs).toISOString()
-            };
+              const nextEpoch = computeNextRunEpochMs(incremented, Math.max(nowMs, dueEpoch), {
+                allowCurrentMinute: false
+              });
+              incremented.nextRunAt = nextEpoch !== null ? new Date(nextEpoch).toISOString() : null;
+              if (incremented.type === 'ONE_TIME' || nextEpoch === null) {
+                incremented.enabled = false;
+              }
 
-            const nextEpoch = computeNextRunEpochMs(incremented, Math.max(nowMs, dueEpoch), {
-              allowCurrentMinute: false
+              fired.push({ prevSnapshot, reminder: incremented });
+              return incremented;
             });
-            incremented.nextRunAt = nextEpoch !== null ? new Date(nextEpoch).toISOString() : null;
-            if (incremented.type === 'ONE_TIME' || nextEpoch === null) {
-              incremented.enabled = false;
+            return { nextList, result: fired };
+          });
+
+          for (const { prevSnapshot, reminder: rem } of dueEntries) {
+            let cmd = null;
+            try {
+              cmd = await commandService.createCommand({
+                deviceId,
+                type: 'CUSTOM_TEXT',
+                payload: {
+                  title: String(rem.title || '').trim().slice(0, 23) || 'CHITTI',
+                  text: String(rem.message || '').trim().slice(0, 127) || String(rem.title || 'Reminder').trim().slice(0, 127),
+                  durationMs: 8000,
+                  wakeIfSleeping: true
+                }
+              });
+            } catch (cmdErr) {
+              logger.error('Failed to queue reminder command; rolling back trigger state', {
+                reminderId: rem.id,
+                deviceId,
+                error: cmdErr.message
+              });
+              await storage.mutateReminders(deviceId, (list) => ({
+                nextList: list.map((r) => (r.id === rem.id ? prevSnapshot : r)),
+                result: null
+              })).catch((rbErr) => {
+                logger.warn('Failed to restore reminder state after command queue error', {
+                  reminderId: rem.id,
+                  deviceId,
+                  error: rbErr.message
+                });
+              });
+              continue;
             }
 
-            fired.push(incremented);
-            return incremented;
-          });
-          return { nextList, result: fired };
-        });
-
-        for (const rem of dueReminders) {
-          const cmd = await commandService.createCommand({
-            deviceId,
-            type: 'CUSTOM_TEXT',
-            payload: {
-              title: rem.title.slice(0, 23),
-              text: rem.message.slice(0, 127),
-              durationMs: 8000,
-              wakeIfSleeping: true
+            try {
+              await storage.mutateReminders(deviceId, (list) => ({
+                nextList: list.map((r) => (r.id === rem.id ? { ...r, lastCommandId: cmd.id } : r)),
+                result: null
+              }));
+            } catch (linkErr) {
+              logger.warn('Reminder command queued, but failed updating lastCommandId', {
+                reminderId: rem.id,
+                commandId: cmd.id,
+                deviceId,
+                error: linkErr.message
+              });
             }
-          });
 
-          await storage.mutateReminders(deviceId, (list) => ({
-            nextList: list.map((r) => (r.id === rem.id ? { ...r, lastCommandId: cmd.id } : r)),
-            result: null
-          }));
+            try {
+              await storage.appendReminderLog(deviceId, {
+                id: crypto.randomUUID(),
+                reminderId: rem.id,
+                title: rem.title,
+                commandId: cmd.id,
+                slotKey: rem.lastSlotKey,
+                triggeredAt: rem.lastTriggeredAt
+              });
+            } catch (logErr) {
+              logger.warn('Reminder command queued, but failed appending reminder log', {
+                reminderId: rem.id,
+                commandId: cmd.id,
+                deviceId,
+                error: logErr.message
+              });
+            }
 
-          await storage.appendReminderLog(deviceId, {
-            id: crypto.randomUUID(),
-            reminderId: rem.id,
-            title: rem.title,
-            commandId: cmd.id,
-            slotKey: rem.lastSlotKey,
-            triggeredAt: rem.lastTriggeredAt
-          });
+            logger.info('Scheduled reminder queued for device', {
+              reminderId: rem.id,
+              commandId: cmd.id,
+              deviceId,
+              slotKey: rem.lastSlotKey
+            });
 
-          logger.info('Scheduled reminder queued for device', {
-            reminderId: rem.id,
-            commandId: cmd.id,
+            triggered.push({ reminderId: rem.id, commandId: cmd.id, deviceId });
+          }
+        } catch (devErr) {
+          logger.error('Reminder scheduler failed for device', {
             deviceId,
-            slotKey: rem.lastSlotKey
+            error: devErr.message
           });
-
-          triggered.push({ reminderId: rem.id, commandId: cmd.id, deviceId });
         }
       }
     } finally {
@@ -692,5 +826,6 @@ module.exports = {
   getZonedParts,
   zonedDateTimeToEpochMs,
   computeNextRunEpochMs,
+  doesCalendarEventMatchDate,
   createScheduleService
 };
