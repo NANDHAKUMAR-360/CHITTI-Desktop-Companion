@@ -50,10 +50,26 @@ export async function apiRequest(path, { method = 'GET', body, timeoutMs = 6000 
       signal: controller.signal
     });
 
-    const data = await response.json().catch(() => ({}));
+    const rawText = await response.text();
+    let data = {};
+    if (rawText) {
+      try {
+        data = JSON.parse(rawText);
+      } catch {
+        if (response.ok) {
+          throw new ApiError(response.status, 'INVALID_JSON', 'Invalid JSON response from CHITTI backend');
+        }
+        data = {};
+      }
+    }
+
     if (!response.ok || data.ok === false) {
       const code = data?.error?.code || `HTTP_${response.status}`;
-      const message = data?.error?.message || response.statusText || 'Request failed';
+      const defaultMsg =
+        response.status === 503 || response.status === 502
+          ? 'CHITTI backend is waking up or temporarily unavailable'
+          : (response.statusText || 'Request failed');
+      const message = data?.error?.message || defaultMsg;
       throw new ApiError(response.status, code, message);
     }
 

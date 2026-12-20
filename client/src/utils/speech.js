@@ -131,12 +131,21 @@ export function speakText(text, { lang = 'en-US', onStart, onEnd, onError } = {}
         }, 5000);
       };
       utterance.onend = finish(onEnd);
-      utterance.onerror = finish(onError);
+      utterance.onerror = (event) => {
+        clearTtsTimers();
+        const reason = event?.error || 'synthesis-failed';
+        // Normal cancellation or interruption when starting newer speech is not a failure
+        if (reason === 'canceled' || reason === 'interrupted') {
+          if (onEnd) onEnd();
+          return;
+        }
+        if (onError) onError(new Error(`Speech synthesis error: ${reason}`));
+      };
 
       window.speechSynthesis.speak(utterance);
-    } catch {
+    } catch (err) {
       clearTtsTimers();
-      if (onError) onError();
+      if (onError) onError(err);
     }
   }, 25);
 

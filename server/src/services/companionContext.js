@@ -61,11 +61,15 @@ async function buildCompanionContext({
   const todayWeekday = weekdayNames[zoned.weekday] || 'Today';
   const dayPeriod = getDayPeriod(zoned.hour);
 
+  let telemetryUnavailable = false;
   const [device, schedule, recentCommands] = await Promise.all([
-    deviceService.getDeviceStatus(deviceId, { refresh: false }).catch(() => null),
+    deviceService.getDeviceStatus(deviceId, { refresh: true }).catch(() => {
+      telemetryUnavailable = true;
+      return null;
+    }),
     scheduleService.getScheduleSnapshot(deviceId).catch(() => null),
     commandService
-      ? commandService.getRecentCommands(deviceId, 1, { refresh: false }).catch(() => [])
+      ? commandService.getRecentCommands(deviceId, 1, { refresh: true }).catch(() => [])
       : Promise.resolve([])
   ]);
 
@@ -131,6 +135,10 @@ async function buildCompanionContext({
         lines.push('Weather Telemetry: unavailable (ESP32 offline).');
       }
     }
+  } else if (telemetryUnavailable) {
+    lines.push(
+      `ESP32 Companion (${deviceId}): LIVE TELEMETRY UNAVAILABLE (backend could not verify device status right now). HONESTY GUARD: Do NOT claim the ESP32 is online, offline, awake, or sleeping — tell the user status could not be checked temporarily.`
+    );
   } else {
     lines.push(`ESP32 Companion (${deviceId}): OFFLINE / no live sensor telemetry yet.`);
   }
@@ -166,6 +174,7 @@ async function buildCompanionContext({
     localTime: zoned.timeStr,
     weekday: todayWeekday,
     dayPeriod,
+    telemetryUnavailable,
     deviceOnline,
     lastSeenAt: device?.lastSeenAt || null,
     offlineDurationMs,

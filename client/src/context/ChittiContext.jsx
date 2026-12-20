@@ -59,6 +59,8 @@ export function ChittiProvider({ children }) {
 
   const [backendOnline, setBackendOnline] = useState(false);
   const [healthInfo, setHealthInfo] = useState(null);
+  const [lastSyncAt, setLastSyncAt] = useState(null);
+  const [lastSyncError, setLastSyncError] = useState(null);
   const [authState, setAuthState] = useState({
     checked: false,
     authRequired: true,
@@ -124,9 +126,14 @@ export function ChittiProvider({ children }) {
   const latestCommandIdRef = useRef(null);
   const deviceOnlineRef = useRef(Boolean(device?.online));
   deviceOnlineRef.current = Boolean(device?.online);
+  const backendOnlineRef = useRef(backendOnline);
+  backendOnlineRef.current = backendOnline;
   const authRef = useRef(authState);
   authRef.current = authState;
   const lastHealthAtRef = useRef(0);
+  const pollFailureStreakRef = useRef(0);
+  const hiddenAtRef = useRef(null);
+  const lastVisibilityRefreshRef = useRef(0);
   const lastToastRef = useRef({ sig: '', at: 0 });
   const lastDispatchRef = useRef({ key: '', at: 0 });
   const refreshTokenRef = useRef(0);
@@ -224,11 +231,14 @@ export function ChittiProvider({ children }) {
           const dash = await fetchDashboardStatus(
             DEFAULT_DEVICE_ID,
             isFull || skipAuthCheck ? 15000 : 10000,
-            { light: true }
+            { light: true, refresh: isFull }
           );
           if (refreshTokenRef.current !== myToken) {
             return { superseded: true };
           }
+          pollFailureStreakRef.current = 0;
+          setLastSyncError(null);
+          setLastSyncAt(new Date().toISOString());
           setBackendOnline(true);
           setDevice(dash.device);
           setPendingCount(dash.pendingCount);
@@ -251,8 +261,16 @@ export function ChittiProvider({ children }) {
               };
             });
           }
+          return {
+            ok: true,
+            backendOnline: true,
+            deviceOnline: Boolean(dash.device?.online),
+            session: { authenticated: isAuthed }
+          };
         }
-        return { backendOnline: true, session: { authenticated: isAuthed } };
+        pollFailureStreakRef.current = 0;
+        setLastSyncError(null);
+        return { ok: true, backendOnline: true, deviceOnline: false, session: { authenticated: isAuthed } };
       } catch (err) {
         if (refreshTokenRef.current !== myToken) {
           return { superseded: true };
@@ -266,13 +284,25 @@ export function ChittiProvider({ children }) {
               }
             }
           } catch {}
+          pollFailureStreakRef.current = 0;
+          setLastSyncError(null);
           setBackendOnline(true);
           setAuthState({ checked: true, authRequired: true, authenticated: false });
-          return { backendOnline: true, session: { authRequired: true, authenticated: false } };
+          return { ok: true, backendOnline: true, deviceOnline: false, session: { authRequired: true, authenticated: false } };
         }
-        setBackendOnline(false);
+        pollFailureStreakRef.current += 1;
+        setLastSyncError(err?.message || 'Backend sync failed');
+        const shouldMarkOffline = isFull || !authRef.current.checked || pollFailureStreakRef.current >= 2;
+        if (shouldMarkOffline) {
+          setBackendOnline(false);
+        }
         setAuthState((prev) => ({ ...prev, checked: true }));
-        return { backendOnline: false, error: err };
+        return {
+          ok: false,
+          backendOnline: !shouldMarkOffline,
+          deviceOnline: deviceOnlineRef.current,
+          error: err
+        };
       } finally {
         if (activeRefreshRef.current?.token === myToken) {
           activeRefreshRef.current = null;
@@ -330,10 +360,55 @@ export function ChittiProvider({ children }) {
   useEffect(() => {
     if (!autoPollEnabled) return undefined;
     const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        return;
+      }
       refreshConnection({ full: false });
     }, 1500);
     return () => clearInterval(interval);
   }, [autoPollEnabled, refreshConnection]);
+
+  useEffect(() => {
+    if (typeof document === 'undefined' || typeof window === 'undefined') return undefined;
+
+    const triggerResumeRefresh = (forceFull) => {
+      const now = Date.now();
+      if (now - lastVisibilityRefreshRef.current < 800) return;
+      lastVisibilityRefreshRef.current = now;
+      pollFailureStreakRef.current = 0;
+      refreshConnection({ full: Boolean(forceFull) });
+    };
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        hiddenAtRef.current = Date.now();
+        return;
+      }
+      const awayMs = hiddenAtRef.current ? Date.now() - hiddenAtRef.current : 0;
+      hiddenAtRef.current = null;
+      triggerResumeRefresh(awayMs >= 1500 || !backendOnlineRef.current);
+    };
+
+    const onWindowFocus = () => {
+      if (document.visibilityState === 'hidden') return;
+      const now = Date.now();
+      if (now - lastVisibilityRefreshRef.current < 1500) return;
+      triggerResumeRefresh(!backendOnlineRef.current);
+    };
+
+    const onNetworkOnline = () => {
+      triggerResumeRefresh(true);
+    };
+
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('focus', onWindowFocus);
+    window.addEventListener('online', onNetworkOnline);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('focus', onWindowFocus);
+      window.removeEventListener('online', onNetworkOnline);
+    };
+  }, [refreshConnection]);
 
   useEffect(() => {
     return () => {
@@ -736,6 +811,8 @@ export function ChittiProvider({ children }) {
     capabilities,
     backendOnline,
     healthInfo,
+    lastSyncAt,
+    lastSyncError,
     authState,
     previewState,
     setPreviewState,
@@ -779,6 +856,8 @@ export function ChittiProvider({ children }) {
     capabilities,
     backendOnline,
     healthInfo,
+    lastSyncAt,
+    lastSyncError,
     authState,
     previewState,
     syncTracker,

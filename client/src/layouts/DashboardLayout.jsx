@@ -7,7 +7,7 @@ import { useChitti } from '../context/ChittiContext';
 
 export default function DashboardLayout({ children }) {
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  const { authState, backendOnline, deviceOnline, confirmedStatus, unlockDashboard, refreshConnection } = useChitti();
+  const { authState, backendOnline, deviceOnline, confirmedStatus, unlockDashboard, refreshConnection, notify } = useChitti();
   const [passcode, setPasscode] = useState('');
   const [authError, setAuthError] = useState('');
   const [unlocking, setUnlocking] = useState(false);
@@ -17,7 +17,17 @@ export default function DashboardLayout({ children }) {
     if (syncing) return;
     setSyncing(true);
     try {
-      await refreshConnection({ full: true });
+      const res = await refreshConnection({ full: true });
+      if (!res || res.superseded) return;
+      if (res.error || !res.backendOnline) {
+        notify('error', 'Refresh Sync Failed', res.error?.message || 'Unable to reach CHITTI backend.');
+        return;
+      }
+      notify(
+        'success',
+        'Sync Complete',
+        res.deviceOnline ? 'Live ESP32 telemetry updated.' : 'Backend synced • ESP32 offline.'
+      );
     } finally {
       setSyncing(false);
     }
