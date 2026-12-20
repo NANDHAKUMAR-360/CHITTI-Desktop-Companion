@@ -63,12 +63,16 @@ async function buildCompanionContext({
   const dayPeriod = getDayPeriod(zoned.hour);
 
   let telemetryUnavailable = false;
+  let scheduleUnavailable = false;
   let [device, schedule, recentCommands, pendingCommands] = await Promise.all([
     deviceService.getDeviceStatus(deviceId, { refresh: true }).catch(() => {
       telemetryUnavailable = true;
       return null;
     }),
-    scheduleService.getScheduleSnapshot(deviceId).catch(() => null),
+    scheduleService.getScheduleSnapshot(deviceId).catch(() => {
+      scheduleUnavailable = true;
+      return null;
+    }),
     commandService
       ? commandService.getRecentCommands(deviceId, 5, { refresh: true }).catch(() => [])
       : Promise.resolve([]),
@@ -183,23 +187,29 @@ async function buildCompanionContext({
     );
   }
 
-  lines.push(
-    todayEvents.length > 0
-      ? `Today Calendar Events: ${todayEvents.map((e) => `${e.time || 'all-day'} ${e.title}${e.personName ? ` (${e.personName})` : ''}`).join('; ')}`
-      : 'Today Calendar Events: none scheduled.'
-  );
+  if (scheduleUnavailable) {
+    lines.push(
+      'Calendar & Reminders: temporarily unavailable (backend could not load calendar or reminders right now — communicate this honestly and do NOT claim there are no scheduled events).'
+    );
+  } else {
+    lines.push(
+      todayEvents.length > 0
+        ? `Today Calendar Events: ${todayEvents.map((e) => `${e.time || 'all-day'} ${e.title}${e.personName ? ` (${e.personName})` : ''}`).join('; ')}`
+        : 'Today Calendar Events: none scheduled.'
+    );
 
-  lines.push(
-    tomorrowEvents.length > 0
-      ? `Tomorrow Calendar Events: ${tomorrowEvents.map((e) => `${e.time || 'all-day'} ${e.title}${e.personName ? ` (${e.personName})` : ''}`).join('; ')}`
-      : 'Tomorrow Calendar Events: none scheduled.'
-  );
+    lines.push(
+      tomorrowEvents.length > 0
+        ? `Tomorrow Calendar Events: ${tomorrowEvents.map((e) => `${e.time || 'all-day'} ${e.title}${e.personName ? ` (${e.personName})` : ''}`).join('; ')}`
+        : 'Tomorrow Calendar Events: none scheduled.'
+    );
 
-  lines.push(
-    activeReminders.length > 0
-      ? `Active Reminders: ${activeReminders.map((r) => `${r.title} (${r.type} @ ${r.startTime})`).join('; ')}`
-      : 'Active Reminders: none enabled.'
-  );
+    lines.push(
+      activeReminders.length > 0
+        ? `Active Reminders: ${activeReminders.map((r) => `${r.title} (${r.type} @ ${r.startTime})`).join('; ')}`
+        : 'Active Reminders: none enabled.'
+    );
+  }
 
   const summary = {
     deviceId,
@@ -209,6 +219,7 @@ async function buildCompanionContext({
     weekday: todayWeekday,
     dayPeriod,
     telemetryUnavailable,
+    scheduleUnavailable,
     deviceOnline,
     wakeOverrideActive: effectiveWakeOverride,
     lastSeenAt: device?.lastSeenAt || null,

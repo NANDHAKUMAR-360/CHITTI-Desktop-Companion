@@ -32,9 +32,27 @@ export function setStoredSessionToken(token) {
   }
 }
 
-export async function apiRequest(path, { method = 'GET', body, timeoutMs = 6000 } = {}) {
+export async function apiRequest(path, { method = 'GET', body, timeoutMs = 6000, signal } = {}) {
+  if (signal?.aborted) {
+    throw new ApiError(0, 'CLIENT_ABORTED', 'Request cancelled');
+  }
+
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let timedOut = false;
+  let clientAborted = false;
+
+  const onExternalAbort = () => {
+    clientAborted = true;
+    controller.abort();
+  };
+  if (signal) {
+    signal.addEventListener('abort', onExternalAbort, { once: true });
+  }
+
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
 
   const token = getStoredSessionToken();
   const headers = {};
@@ -77,10 +95,16 @@ export async function apiRequest(path, { method = 'GET', body, timeoutMs = 6000 
   } catch (err) {
     if (err instanceof ApiError) throw err;
     if (err.name === 'AbortError') {
+      if ((clientAborted || signal?.aborted) && !timedOut) {
+        throw new ApiError(0, 'CLIENT_ABORTED', 'Request cancelled');
+      }
       throw new ApiError(0, 'TIMEOUT', 'Backend request timed out');
     }
     throw new ApiError(0, 'NETWORK_ERROR', 'Unable to reach CHITTI backend server');
   } finally {
     clearTimeout(timer);
+    if (signal) {
+      signal.removeEventListener('abort', onExternalAbort);
+    }
   }
 }

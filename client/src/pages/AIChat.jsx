@@ -18,6 +18,7 @@ import {
   Pause,
   Play,
   Radio,
+  RotateCcw,
   Send,
   Sparkles,
   Square,
@@ -29,7 +30,16 @@ import {
 import { useChitti } from '../context/ChittiContext';
 import { DEFAULT_DEVICE_ID, EMOTIONS } from '../utils/constants';
 import { fetchCommandById } from '../services/commandService';
-import { clearAiSession, fetchAiContext, fetchAiStatus, sendAiChat, transcribeAiAudio } from '../services/aiService';
+import {
+  classifyAiChatError,
+  classifyTranscribeError,
+  clearAiSession,
+  fetchAiContext,
+  fetchAiStatus,
+  resolveAuthStorageSync,
+  sendAiChat,
+  transcribeAiAudio
+} from '../services/aiService';
 import {
   VOICE_LANGUAGES,
   getSpeechRecognitionCtor,
@@ -203,6 +213,7 @@ export default function AIChat() {
   const [sending, setSending] = useState(false);
   const [clearing, setClearing] = useState(false);
   const [errorBanner, setErrorBanner] = useState('');
+  const [retryPrompt, setRetryPrompt] = useState(null);
   const [fallbackNotice, setFallbackNotice] = useState('');
 
   // Separated toggles:
@@ -233,6 +244,12 @@ export default function AIChat() {
   });
 
   const isMountedRef = useRef(true);
+  const sendingRef = useRef(false);
+  const chatAbortRef = useRef(null);
+  const transcribeAbortRef = useRef(null);
+  const authRecoveryInFlightRef = useRef(false);
+  const lastAuthRefreshAtRef = useRef(0);
+  const hydratedSessionRef = useRef(null);
   const listEndRef = useRef(null);
   const recognitionRef = useRef(null);
   const recognitionLockRef = useRef('idle'); // idle | starting | listening | stopping
@@ -249,13 +266,30 @@ export default function AIChat() {
   }, []);
 
   useEffect(() => {
-    if (!isAuthed) {
-      clearStoredMessages(sessionId);
-      setMessages([makeWelcomeMessage()]);
+    const action = resolveAuthStorageSync({ checked: authState.checked, isAuthed });
+    if (action === 'WAIT') {
       return;
     }
+    if (action === 'CLEAR') {
+      hydratedSessionRef.current = null;
+      clearStoredMessages(sessionId);
+      setMessages((prev) => (
+        prev.length === 1 && prev[0]?.id === 'init-1'
+          ? prev
+          : [makeWelcomeMessage()]
+      ));
+      return;
+    }
+    if (hydratedSessionRef.current !== sessionId) {
+      hydratedSessionRef.current = sessionId;
+      const restored = loadStoredMessages(sessionId);
+      if (restored) {
+        setMessages(restored);
+        return;
+      }
+    }
     saveStoredMessages(sessionId, messages);
-  }, [isAuthed, messages, sessionId]);
+  }, [authState.checked, isAuthed, messages, sessionId]);
 
   const emotionMap = useMemo(
     () => Object.fromEntries(EMOTIONS.map((e) => [e.id, e])),
@@ -373,9 +407,18 @@ export default function AIChat() {
     [notify, saveProactivePrefs, savingProactive]
   );
 
-  // Ensure zero lingering mic tracks, speech sessions, or audio playback on unmount
+  // Ensure zero lingering HTTP chat calls, mic tracks, speech sessions, or audio playback on unmount
   useEffect(() => {
     return () => {
+      if (chatAbortRef.current) {
+        chatAbortRef.current.abort();
+        chatAbortRef.current = null;
+      }
+      if (transcribeAbortRef.current) {
+        transcribeAbortRef.current.abort();
+        transcribeAbortRef.current = null;
+      }
+      sendingRef.current = false;
       if (recognitionRef.current) {
         try {
           recognitionRef.current.abort();
@@ -436,10 +479,31 @@ export default function AIChat() {
     [speakingMsgId, ttsSupported, voiceLang]
   );
 
+  const triggerAuthRecoveryRefresh = useCallback(() => {
+    const now = Date.now();
+    if (authRecoveryInFlightRef.current || now - lastAuthRefreshAtRef.current < 2500) {
+      return;
+    }
+    if (typeof refreshConnection !== 'function') return;
+    authRecoveryInFlightRef.current = true;
+    lastAuthRefreshAtRef.current = now;
+    Promise.resolve(refreshConnection({ full: false }))
+      .catch(() => {})
+      .finally(() => {
+        authRecoveryInFlightRef.current = false;
+      });
+  }, [refreshConnection]);
+
+  const handleCancelSend = useCallback(() => {
+    if (chatAbortRef.current) {
+      chatAbortRef.current.abort();
+    }
+  }, []);
+
   const submitMessage = useCallback(
     async (rawText) => {
       const trimmed = rawText.trim();
-      if (!trimmed || sending) return;
+      if (!trimmed || sendingRef.current || sending) return;
 
       if (!backendOnline) {
         setErrorBanner('Backend server is unreachable. Start the Node.js server to chat with CHITTI.');
@@ -450,6 +514,8 @@ export default function AIChat() {
         return;
       }
 
+      sendingRef.current = true;
+      setRetryPrompt(null);
       setErrorBanner('');
       const userMsg = {
         id: `u-${Date.now()}`,
@@ -462,14 +528,22 @@ export default function AIChat() {
       setInput('');
       setSending(true);
 
+      const abortCtrl = new AbortController();
+      chatAbortRef.current = abortCtrl;
+
       try {
         const res = await sendAiChat({
           message: trimmed,
           sessionId,
           deviceId: DEFAULT_DEVICE_ID,
           dispatchEmotion: syncEmotionToChitti,
-          executeActions: physicalActionsEnabled
+          executeActions: physicalActionsEnabled,
+          signal: abortCtrl.signal
         });
+
+        if (!isMountedRef.current || abortCtrl.signal.aborted) {
+          return;
+        }
 
         const assistantId = `a-${Date.now()}`;
         const emo = emotionMap[res.emotion] ? res.emotion : 'NEUTRAL';
@@ -539,7 +613,7 @@ export default function AIChat() {
             const maxAttempts = 16;
             for (let attempt = 0; attempt < maxAttempts; attempt++) {
               await new Promise((r) => setTimeout(r, pollIntervalMs));
-              if (!isMountedRef.current) break;
+              if (!isMountedRef.current || abortCtrl.signal.aborted) break;
               try {
                 const check = await fetchCommandById(lastCmd.id, DEFAULT_DEVICE_ID, {
                   refresh: attempt >= 1
@@ -561,51 +635,74 @@ export default function AIChat() {
           })();
         }
 
-        if (ttsSupported && !voiceMuted) {
+        if (ttsSupported && !voiceMuted && isMountedRef.current && !abortCtrl.signal.aborted) {
           speakText(res.reply, {
             lang: resolveTtsLang(res.language?.response, voiceLang),
             onStart: () => setSpeakingMsgId(assistantId),
             onEnd: () => setSpeakingMsgId((cur) => (cur === assistantId ? null : cur)),
-            onError: () => setSpeakingMsgId((cur) => (cur === assistantId ? null : cur))
+            onError: (err) => {
+              setSpeakingMsgId((cur) => (cur === assistantId ? null : cur));
+              if (err?.message && isMountedRef.current) {
+                setErrorBanner(`${err.message}. Check browser audio permissions or voice pack availability.`);
+              }
+            }
           });
         }
       } catch (err) {
-        let friendly = err.message || 'Unable to reach Gemini AI.';
-        if (err.code === 'AI_NOT_CONFIGURED' || err.status === 503) {
-          friendly = 'GEMINI_API_KEY is not configured in server/.env.';
-          setAiStatus((prev) => ({ ...prev, checked: true, configured: false }));
-        } else if (err.code === 'AI_RATE_LIMITED' || err.code === 'RATE_LIMITED' || err.status === 429) {
-          friendly = err.message || 'Gemini rate limit reached — please wait a few seconds before sending another message.';
-        } else if (err.code === 'AI_EMPTY_RESPONSE') {
-          friendly = 'CHITTI received an empty reply from Gemini. Please try sending that again.';
-        } else if (err.code === 'TIMEOUT' || err.code === 'AI_TIMEOUT' || err.status === 504) {
-          friendly = 'Gemini request timed out. Please try again.';
-        } else if (err.code === 'NETWORK_ERROR') {
-          friendly = 'Unable to reach CHITTI backend. Check your connection and try again.';
-        } else if (err.status === 401) {
-          friendly = 'Session expired. Unlock the dashboard above to continue chatting.';
+        if (!isMountedRef.current) {
+          return;
         }
-        setErrorBanner(friendly);
+        // Roll back the unfulfilled user turn cleanly so retry never duplicates history
+        setMessages((prev) => prev.filter((m) => m.id !== userMsg.id));
+        setInput((cur) => (cur.trim() ? cur : trimmed));
+
+        const classified = classifyAiChatError(err);
+        if (classified.isCancelled || abortCtrl.signal.aborted) {
+          setErrorBanner('');
+          return;
+        }
+
+        if (classified.markUnconfigured) {
+          setAiStatus((prev) => ({ ...prev, checked: true, configured: false }));
+        }
+        if (err?.status === 401) {
+          triggerAuthRecoveryRefresh();
+        }
+        setRetryPrompt(trimmed);
+        setErrorBanner(classified.message);
       } finally {
-        setSending(false);
+        if (chatAbortRef.current === abortCtrl) {
+          chatAbortRef.current = null;
+        }
+        sendingRef.current = false;
+        if (isMountedRef.current) {
+          setSending(false);
+        }
       }
     },
     [
       backendOnline,
       emotionMap,
       isAuthed,
-      notify,
       physicalActionsEnabled,
       refreshConnection,
       sending,
       sessionId,
       setPreviewState,
       syncEmotionToChitti,
+      triggerAuthRecoveryRefresh,
       ttsSupported,
       voiceLang,
       voiceMuted
     ]
   );
+
+  function handleRetry() {
+    if (!retryPrompt || sendingRef.current) return;
+    const textToRetry = retryPrompt;
+    setRetryPrompt(null);
+    submitMessage(textToRetry);
+  }
 
   function handleFormSubmit(e) {
     e.preventDefault();
@@ -622,20 +719,26 @@ export default function AIChat() {
     }
 
     setMicPhase('transcribing');
+    const transcribeCtrl = new AbortController();
+    transcribeAbortRef.current = transcribeCtrl;
+
     try {
       const { audioBase64, mimeType } = await activeRec.stop();
       mediaRecorderSessionRef.current = null;
+      if (!isMountedRef.current || transcribeCtrl.signal.aborted) return;
 
       if (!audioBase64) {
-        setErrorBanner('Recorded clip was too short or silent. Hold longer while speaking, or type your message.');
+        setErrorBanner(classifyTranscribeError({ code: 'EMPTY_AUDIO' }).message);
         return;
       }
 
       const res = await transcribeAiAudio({
         audioBase64,
         mimeType,
-        language: voiceLang
+        language: voiceLang,
+        signal: transcribeCtrl.signal
       });
+      if (!isMountedRef.current || transcribeCtrl.signal.aborted) return;
 
       if (res.transcript) {
         setInput((prev) => (prev.trim() ? `${prev.trim()} ${res.transcript}` : res.transcript));
@@ -645,12 +748,29 @@ export default function AIChat() {
       }
     } catch (err) {
       mediaRecorderSessionRef.current = null;
-      setErrorBanner(err.message || 'Voice transcription failed. Typed chat remains ready.');
+      if (!isMountedRef.current) return;
+      const classified = classifyTranscribeError(err);
+      if (classified.isCancelled || transcribeCtrl.signal.aborted) {
+        setErrorBanner('');
+        return;
+      }
+      if (classified.markUnconfigured) {
+        setAiStatus((prev) => ({ ...prev, checked: true, configured: false }));
+      }
+      if (classified.needsAuthRefresh || err?.status === 401) {
+        triggerAuthRecoveryRefresh();
+      }
+      setErrorBanner(classified.message);
     } finally {
-      setMicPhase('idle');
-      setRecordSeconds(0);
+      if (transcribeAbortRef.current === transcribeCtrl) {
+        transcribeAbortRef.current = null;
+      }
+      if (isMountedRef.current) {
+        setMicPhase('idle');
+        setRecordSeconds(0);
+      }
     }
-  }, [voiceLang]);
+  }, [triggerAuthRecoveryRefresh, voiceLang]);
 
   const startGeminiMicCapture = useCallback(async () => {
     if (!backendOnline || !isAuthed) {
@@ -680,11 +800,8 @@ export default function AIChat() {
         setRecordSeconds((s) => s + 1);
       }, 1000);
     } catch (err) {
-      if (err?.name === 'NotAllowedError' || err?.name === 'PermissionDeniedError') {
-        setErrorBanner('Microphone permission was denied. Allow mic access in browser settings or type below.');
-      } else {
-        setErrorBanner(err?.message || 'Could not start microphone capture.');
-      }
+      const classified = classifyTranscribeError(err);
+      setErrorBanner(classified.message || 'Could not start microphone capture.');
       setMicPhase('idle');
     }
   }, [backendOnline, isAuthed, stopMediaCaptureAndTranscribe, voiceCaps.mediaRecorderSupported]);
@@ -849,6 +966,7 @@ export default function AIChat() {
     stopSpeaking();
     setSpeakingMsgId(null);
     setErrorBanner('');
+    setRetryPrompt(null);
 
     try {
       if (backendOnline && isAuthed) {
@@ -859,6 +977,7 @@ export default function AIChat() {
       try {
         sessionStorage.setItem(SESSION_STORAGE_KEY, freshId);
       } catch {}
+      hydratedSessionRef.current = freshId;
       setSessionId(freshId);
       setMessages([makeWelcomeMessage()]);
       notify('info', 'Chat Cleared', 'Started a fresh CHITTI conversation session.');
@@ -884,7 +1003,7 @@ export default function AIChat() {
               }`}
             >
               <Sparkles className="h-3 w-3" />
-              {aiStatus.configured && backendOnline
+              {aiStatus.configured && backendOnline && isAuthed
                 ? `${aiStatus.model} • Ready`
                 : !backendOnline
                   ? 'Backend Offline'
@@ -1064,9 +1183,19 @@ export default function AIChat() {
             <Droplets className="h-3 w-3 shrink-0 text-cyan-300" />
             <span>Water {liveContext.water?.count ?? 0}/{liveContext.water?.goal ?? 8}</span>
           </span>
-          <span className="col-span-2 inline-flex items-center gap-1.5 truncate rounded-xl border border-slate-800/80 bg-[#0b1328] px-2.5 py-1 text-slate-200 sm:col-span-1">
-            <Calendar className="h-3 w-3 shrink-0 text-indigo-300" />
-            <span className="truncate">{liveContext.todayEventCount} today • {liveContext.activeReminderCount} reminders</span>
+          <span
+            className={`col-span-2 inline-flex items-center gap-1.5 truncate rounded-xl border px-2.5 py-1 sm:col-span-1 ${
+              liveContext.scheduleUnavailable
+                ? 'border-amber-500/30 bg-amber-500/10 text-amber-200'
+                : 'border-slate-800/80 bg-[#0b1328] text-slate-200'
+            }`}
+          >
+            <Calendar className={`h-3 w-3 shrink-0 ${liveContext.scheduleUnavailable ? 'text-amber-300' : 'text-indigo-300'}`} />
+            <span className="truncate">
+              {liveContext.scheduleUnavailable
+                ? 'Schedule unavailable'
+                : `${liveContext.todayEventCount} today • ${liveContext.activeReminderCount} reminders`}
+            </span>
           </span>
         </div>
       )}
@@ -1276,13 +1405,29 @@ export default function AIChat() {
               <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-rose-400" />
               <span>{errorBanner}</span>
             </div>
-            <button
-              type="button"
-              onClick={() => setErrorBanner('')}
-              className="shrink-0 text-[11px] text-rose-300 hover:text-white"
-            >
-              Dismiss
-            </button>
+            <div className="flex shrink-0 items-center gap-2">
+              {retryPrompt && (
+                <button
+                  type="button"
+                  onClick={handleRetry}
+                  disabled={sending}
+                  className="inline-flex items-center gap-1 rounded-lg border border-rose-400/40 bg-rose-500/15 px-2 py-0.5 text-[11px] font-medium text-rose-100 transition hover:bg-rose-500/25 disabled:opacity-50"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  Retry
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setErrorBanner('');
+                  setRetryPrompt(null);
+                }}
+                className="text-[11px] text-rose-300 hover:text-white"
+              >
+                Dismiss
+              </button>
+            </div>
           </div>
         )}
 
@@ -1475,6 +1620,13 @@ export default function AIChat() {
                 <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-[#8b9dff] [animation-delay:0.15s]" />
                 <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-[#8b9dff] [animation-delay:0.3s]" />
                 <span className="ml-1 text-[11px] text-slate-400">CHITTI is thinking...</span>
+                <button
+                  type="button"
+                  onClick={handleCancelSend}
+                  className="ml-1.5 rounded-lg border border-slate-700/80 bg-[#050811] px-2 py-0.5 text-[10px] text-slate-300 transition hover:border-slate-600 hover:text-white"
+                >
+                  Cancel
+                </button>
               </div>
             </div>
           )}
