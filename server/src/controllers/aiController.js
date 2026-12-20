@@ -32,14 +32,14 @@ function createAiController({
   async function getContext(req, res, next) {
     try {
       const deviceId = validateDeviceId(req.query.deviceId, config.defaultDeviceId);
-      const wakeOverrideActive = actionPlanner.isWakeOverrideActive(deviceId);
       const { summary } = await buildCompanionContext({
         deviceId,
         deviceService,
         scheduleService,
         commandService,
         config,
-        wakeOverrideActive
+        resolveWakeOverride: ({ device, recentCommands, pendingCommands }) =>
+          actionPlanner.reconcileWakeOverride(deviceId, { device, recentCommands, pendingCommands })
       });
       res.json({
         ok: true,
@@ -53,14 +53,18 @@ function createAiController({
   async function chat(req, res, next) {
     try {
       const parsed = validateAiChatRequest(req.body, config.defaultDeviceId);
-      const wakeOverrideActive = actionPlanner.isWakeOverrideActive(parsed.deviceId);
-      const { device, summary, contextBlock } = await buildCompanionContext({
+      const { device, recentCommands, pendingCommands, summary, contextBlock } = await buildCompanionContext({
         deviceId: parsed.deviceId,
         deviceService,
         scheduleService,
         commandService,
         config,
-        wakeOverrideActive
+        resolveWakeOverride: ({ device: curDev, recentCommands: recCmds, pendingCommands: pendCmds }) =>
+          actionPlanner.reconcileWakeOverride(parsed.deviceId, {
+            device: curDev,
+            recentCommands: recCmds,
+            pendingCommands: pendCmds
+          })
       });
 
       const effectiveExecuteActions = parsed.hasExecuteActions
@@ -68,7 +72,7 @@ function createAiController({
         : parsed.dispatchEmotion;
       const effectiveDispatchEmotion = parsed.dispatchEmotion;
       const actionContextNote =
-        `Hardware Authorization: executeActions=${effectiveExecuteActions}, dispatchEmotion=${effectiveDispatchEmotion}, wakeOverrideActive=${actionPlanner.isWakeOverrideActive(parsed.deviceId)}`;
+        `Hardware Authorization: executeActions=${effectiveExecuteActions}, dispatchEmotion=${effectiveDispatchEmotion}, wakeOverrideActive=${summary.wakeOverrideActive}`;
 
       const aiResult = await geminiService.chat({
         message: parsed.message,
@@ -94,7 +98,9 @@ function createAiController({
         deviceId: parsed.deviceId,
         intent: actionIntent,
         device,
-        executeActions: effectiveExecuteActions
+        executeActions: effectiveExecuteActions,
+        pendingCommands,
+        recentCommands
       });
 
       const decision = emotionEngine.evaluate({

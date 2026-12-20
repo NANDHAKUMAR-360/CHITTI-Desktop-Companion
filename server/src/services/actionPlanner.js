@@ -55,9 +55,122 @@ function hasNonClockTimeGuard(text) {
 function createActionPlanner({ wakeOverrideDurationMs = DEFAULT_WAKE_OVERRIDE_MS } = {}) {
   const wakeOverrideUntilByDevice = new Map();
 
+  function clearWakeOverride(deviceId) {
+    wakeOverrideUntilByDevice.delete(deviceId);
+  }
+
   function isWakeOverrideActive(deviceId, nowMs = Date.now()) {
-    const until = wakeOverrideUntilByDevice.get(deviceId) || 0;
-    return nowMs < until;
+    const entry = wakeOverrideUntilByDevice.get(deviceId);
+    if (!entry) return false;
+    const until = typeof entry === 'number' ? entry : entry.until;
+    if (nowMs >= until) {
+      wakeOverrideUntilByDevice.delete(deviceId);
+      return false;
+    }
+    return true;
+  }
+
+  /**
+   * Reconciles any active WAKE override against live device telemetry and queued commands.
+   * Clears stale overrides automatically when confirmed telemetry indicates the device
+   * returned to sleep and no newly authorized WAKE command is pending/delivered.
+   */
+  function reconcileWakeOverride(
+    deviceId,
+    { device = null, pendingCommands = null, recentCommands = null, nowMs = Date.now() } = {}
+  ) {
+    const entry = wakeOverrideUntilByDevice.get(deviceId);
+    if (!entry) return false;
+    if (typeof entry === 'number') {
+      if (nowMs >= entry) {
+        wakeOverrideUntilByDevice.delete(deviceId);
+        return false;
+      }
+      return true;
+    }
+
+    if (nowMs >= entry.until) {
+      wakeOverrideUntilByDevice.delete(deviceId);
+      return false;
+    }
+
+    const newerSleepCommand = Array.isArray(recentCommands) || Array.isArray(pendingCommands)
+      ? [...(Array.isArray(pendingCommands) ? pendingCommands : []), ...(Array.isArray(recentCommands) ? recentCommands : [])]
+      : [];
+
+    let maxSleepMs = -Infinity;
+    let maxWakeCmdMs = -Infinity;
+    let maxWakeAckAfterDeviceMs = false;
+    let hasPendingWake = false;
+    const pendingKnown = Array.isArray(pendingCommands);
+
+    if (pendingKnown) {
+      hasPendingWake = pendingCommands.some(
+        (c) => c.type === 'WAKE' && (c.status === 'PENDING' || c.status === 'DELIVERED')
+      );
+    }
+
+    const lastSeenMs = device
+      ? (typeof device.lastSeenMs === 'number'
+          ? device.lastSeenMs
+          : (device.lastSeenAt ? Date.parse(device.lastSeenAt) : NaN))
+      : NaN;
+
+    for (const c of newerSleepCommand) {
+      if (!c || !c.createdAt) continue;
+      const createdMs = Date.parse(c.createdAt);
+      if (!Number.isFinite(createdMs)) continue;
+      if (c.type === 'SLEEP' && createdMs > maxSleepMs) {
+        maxSleepMs = createdMs;
+      }
+      if (c.type === 'WAKE') {
+        if (createdMs > maxWakeCmdMs) maxWakeCmdMs = createdMs;
+        if (c.status === 'ACKNOWLEDGED' && c.acknowledgedAt && Number.isFinite(lastSeenMs)) {
+          const ackMs = Date.parse(c.acknowledgedAt);
+          if (Number.isFinite(ackMs) && ackMs > lastSeenMs) {
+            maxWakeAckAfterDeviceMs = true;
+          }
+        }
+      }
+    }
+
+    const effectiveWakeMs = Math.max(entry.activatedAt, maxWakeCmdMs);
+    if (Number.isFinite(maxSleepMs) && maxSleepMs >= effectiveWakeMs) {
+      wakeOverrideUntilByDevice.delete(deviceId);
+      return false;
+    }
+
+    if (device && device.online === false) {
+      wakeOverrideUntilByDevice.delete(deviceId);
+      return false;
+    }
+
+    if (device?.online && device?.status) {
+      if (device.status.sleeping === false) {
+        entry.sawAwake = true;
+        return true;
+      }
+
+      if (device.status.sleeping === true) {
+        if (hasPendingWake) {
+          return true;
+        }
+        // Device snapshot predates the WAKE acknowledgement (Promise.all concurrency window)
+        if (maxWakeAckAfterDeviceMs) {
+          return true;
+        }
+        if (entry.sawAwake) {
+          wakeOverrideUntilByDevice.delete(deviceId);
+          return false;
+        }
+        if (pendingKnown && Number.isFinite(lastSeenMs) && lastSeenMs > entry.activatedAt) {
+          wakeOverrideUntilByDevice.delete(deviceId);
+          return false;
+        }
+      }
+    }
+
+    return true;
   }
 
   function resolveActionIntent({ userMessage, aiResult }) {
@@ -154,12 +267,16 @@ function createActionPlanner({ wakeOverrideDurationMs = DEFAULT_WAKE_OVERRIDE_MS
     intent,
     device,
     executeActions = false,
+    pendingCommands = null,
+    recentCommands = null,
     nowMs = Date.now()
   }) {
     const deviceOnline = Boolean(device?.online);
     const deviceSleeping = Boolean(device?.status?.sleeping);
     const nightNow = Boolean(device?.status?.nightNow);
-    const wakeOverrideActive = isWakeOverrideActive(deviceId, nowMs);
+    const wakeOverrideActive = intent.actionType === 'WAKE'
+      ? isWakeOverrideActive(deviceId, nowMs)
+      : reconcileWakeOverride(deviceId, { device, pendingCommands, recentCommands, nowMs });
 
     if (intent.actionType === 'NONE') {
       return {
@@ -194,7 +311,11 @@ function createActionPlanner({ wakeOverrideDurationMs = DEFAULT_WAKE_OVERRIDE_MS
     const commandsToQueue = [];
 
     if (intent.actionType === 'WAKE') {
-      wakeOverrideUntilByDevice.set(deviceId, nowMs + wakeOverrideDurationMs);
+      wakeOverrideUntilByDevice.set(deviceId, {
+        activatedAt: nowMs,
+        until: nowMs + wakeOverrideDurationMs,
+        sawAwake: false
+      });
       commandsToQueue.push({ type: 'WAKE', payload: {} });
       // In v4.3.0, nightNow sets baseEmo = SLEEPY and NIGHT_SLEEP_AFTER_MS = 40s.
       // Queueing a high-priority HAPPY/NEUTRAL expression right after WAKE ensures
@@ -282,7 +403,9 @@ function createActionPlanner({ wakeOverrideDurationMs = DEFAULT_WAKE_OVERRIDE_MS
   return {
     resolveActionIntent,
     buildExecutionPlan,
-    isWakeOverrideActive
+    isWakeOverrideActive,
+    reconcileWakeOverride,
+    clearWakeOverride
   };
 }
 
